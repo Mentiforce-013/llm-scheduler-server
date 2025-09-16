@@ -56,6 +56,8 @@ def setup_logging(config: ServerConfig):
 
     return logger
 
-# Initialize logging
-setup_logging(config)
-logger = logging.getLogger("batching_scheduler")
+if __name__ == '__main__':
+    from batching_scheduler.utils.config import config
+    # Initialize logging
+    setup_logging(config)
+    logger = logging.getLogger("batching_scheduler")
