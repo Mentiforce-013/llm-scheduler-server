@@ -1,0 +1,78 @@
+import unittest
+from unittest.mock import patch, MagicMock
+import os
+import sys
+
+# Add the project root to the Python path
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+
+from fastapi.testclient import TestClient
+import torch
+
+# Mock the config before importing the app
+with patch('batching_scheduler.utils.config.parse_args') as mock_parse_args:
+    from batching_scheduler.utils.config import ServerConfig
+    mock_parse_args.return_value = ServerConfig(
+        scheduler="naive",
+        model_name="mock/mock-model",
+        max_batch_size=4,
+        batch_timeout=0.1,
+        device="cpu"
+    )
+    from batching_scheduler.server.main import app
+
+# Mock the Hugging Face classes
+mock_tokenizer = MagicMock()
+mock_tokenizer.return_value = {
+    "input_ids": torch.randint(0, 100, (1, 5)),
+    "attention_mask": torch.ones((1, 5)),
+}
+mock_tokenizer.pad_token = "[PAD]"
+mock_tokenizer.pad_token_id = 0
+mock_tokenizer.batch_decode.return_value = ["mock promptmock response"]
+
+mock_model = MagicMock()
+mock_model.device = "cpu"
+mock_model.generate.return_value = torch.randint(0, 100, (1, 10))
+
+hf_patcher = patch.dict('sys.modules', {
+    'transformers': MagicMock(
+        AutoTokenizer=MagicMock(from_pretrained=MagicMock(return_value=mock_tokenizer)),
+        AutoModelForCausalLM=MagicMock(from_pretrained=MagicMock(return_value=mock_model))
+    )
+})
+hf_patcher.start()
+
+
+class TestServerIntegration(unittest.TestCase):
+    """Integration tests for the FastAPI server."""
+
+    def setUp(self):
+        self.client = TestClient(app)
+
+    def test_health_check(self):
+        """Test the /health endpoint."""
+        response = self.client.get("/health")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["model_loaded"])
+
+    def test_models_endpoint(self):
+        """Test the /v1/models endpoint."""
+        response = self.client.get("/v1/models")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["data"][0]["id"], "mock/mock-model")
+
+    def test_single_completion_request(self):
+        """Test a single request to the /v1/completions endpoint."""
+        response = self.client.post("/v1/completions", json={"prompt": "mock prompt"})
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("generated_text", response.json())
+        self.assertEqual(response.json()["generated_text"], "mock response")
+
+    def tearDown(self):
+        # Stop the patcher after tests are done
+        hf_patcher.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
