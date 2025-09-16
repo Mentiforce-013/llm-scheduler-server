@@ -186,3 +186,8 @@ cython_debug/
 .cursorindexingignore
 .aider*
 aider.exe
+.idea/inspectionProfiles/profiles_settings.xml
+.idea/LLMSchedular.iml
+.idea/misc.xml
+.idea/modules.xml
+.idea/vcs.xml
