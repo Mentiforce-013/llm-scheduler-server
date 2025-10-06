@@ -9,19 +9,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 from fastapi.testclient import TestClient
 import torch
 
-# Mock the config before importing the app
-with patch('batching_scheduler.utils.config.parse_args') as mock_parse_args:
-    from batching_scheduler.utils.config import ServerConfig
-    mock_parse_args.return_value = ServerConfig(
-        scheduler="naive",
-        model_name="mock/mock-model",
-        max_batch_size=4,
-        batch_timeout=0.1,
-        device="cpu"
-    )
-    from batching_scheduler.server.main import app
-
-# Mock the Hugging Face classes
+# Mock the Hugging Face classes BEFORE importing anything
 mock_tokenizer = MagicMock()
 mock_tokenizer.return_value = {
     "input_ids": torch.randint(0, 100, (1, 5)),
@@ -35,20 +23,35 @@ mock_model = MagicMock()
 mock_model.device = "cpu"
 mock_model.generate.return_value = torch.randint(0, 100, (1, 10))
 
-hf_patcher = patch.dict('sys.modules', {
-    'transformers': MagicMock(
-        AutoTokenizer=MagicMock(from_pretrained=MagicMock(return_value=mock_tokenizer)),
-        AutoModelForCausalLM=MagicMock(from_pretrained=MagicMock(return_value=mock_model))
-    )
-})
+# Patch transformers at the module level before any imports
+mock_transformers = MagicMock()
+mock_transformers.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
+mock_transformers.AutoModelForCausalLM.from_pretrained.return_value = mock_model
+
+hf_patcher = patch.dict('sys.modules', {'transformers': mock_transformers})
 hf_patcher.start()
+
+# Mock the config before importing the app
+with patch('batching_scheduler.utils.config.parse_args') as mock_parse_args:
+    from batching_scheduler.utils.config import ServerConfig
+    mock_parse_args.return_value = ServerConfig(
+        scheduler="naive",
+        model_name="mock/mock-model",
+        max_batch_size=4,
+        batch_timeout=0.1,
+        device="cpu"
+    )
+    from batching_scheduler.server.main import app
 
 
 class TestServerIntegration(unittest.TestCase):
     """Integration tests for the FastAPI server."""
 
     def setUp(self):
+        # Create TestClient that will trigger startup/shutdown events
         self.client = TestClient(app)
+        # Enter the client context to trigger startup
+        self.client.__enter__()
 
     def test_health_check(self):
         """Test the /health endpoint."""
@@ -69,7 +72,22 @@ class TestServerIntegration(unittest.TestCase):
         self.assertIn("generated_text", response.json())
         self.assertEqual(response.json()["generated_text"], "mock response")
 
+    def test_metrics_endpoint(self):
+        """Test that the /metrics endpoint returns Prometheus metrics."""
+        response = self.client.get("/metrics")
+        self.assertEqual(response.status_code, 200)
+        
+        # Check for some key metrics in the output
+        metrics_text = response.content.decode('utf-8')
+        self.assertIn("batching_scheduler_requests_total", metrics_text)
+        self.assertIn("batching_scheduler_batch_size", metrics_text)
+        self.assertIn("batching_scheduler_time_to_first_token_seconds", metrics_text)
+        self.assertIn("batching_scheduler_time_per_output_token_seconds", metrics_text)
+        self.assertIn("batching_scheduler_tokens_total", metrics_text)
+
     def tearDown(self):
+        # Exit the client context to trigger shutdown
+        self.client.__exit__(None, None, None)
         # Stop the patcher after tests are done
         hf_patcher.stop()
 

@@ -33,3 +33,44 @@ SCHEDULER_QUEUE_LENGTH = Gauge(
     "batching_scheduler_queue_length",
     "Current number of requests in the scheduler queue."
 )
+
+# Token-Level Metrics
+TTFT = Histogram(
+    "batching_scheduler_time_to_first_token_seconds",
+    "Time from request arrival to first token generation start.",
+    buckets=[0.01, 0.05, 0.1, 0.2, 0.5, 1, 2, float("inf")]
+)
+
+TPOT = Histogram(
+    "batching_scheduler_time_per_output_token_seconds",
+    "Average time per output token generated.",
+    buckets=[0.001, 0.005, 0.01, 0.02, 0.05, 0.1, float("inf")]
+)
+
+TOKENS_PROCESSED = Counter(
+    "batching_scheduler_tokens_total",
+    "Total tokens processed by the system.",
+    ["type"]  # "input" or "output"
+)
+
+TOKEN_THROUGHPUT = Gauge(
+    "batching_scheduler_token_throughput_per_second",
+    "Current token processing throughput.",
+    ["type"]  # "input" or "output"
+)
+
+# GPU Memory Metrics
+GPU_MEMORY_ALLOCATED = Gauge(
+    "batching_scheduler_gpu_memory_allocated_bytes",
+    "Current GPU memory allocated by PyTorch."
+)
+
+GPU_MEMORY_RESERVED = Gauge(
+    "batching_scheduler_gpu_memory_reserved_bytes",
+    "Current GPU memory reserved by PyTorch."
+)
+
+GPU_MEMORY_PEAK = Gauge(
+    "batching_scheduler_gpu_memory_peak_bytes",
+    "Peak GPU memory allocated since last reset."
+)

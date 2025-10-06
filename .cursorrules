@@ -1,0 +1,111 @@
+# ALIGN — Minimal House Rules for AI Edits
+
+## Scope
+These rules apply to *all* AI-proposed changes, regardless of language or framework. They are intentionally minimal and project-agnostic.
+
+---
+## A — Articulate Intent (before editing)
+The AI must begin every change with a **PLAN** block:
+```
+PLAN:
+- Goal: (one sentence)
+- Constraints: (performance, API stability, style, security, compatibility)
+- Acceptance criteria: (bullet list; observable)
+- Risk level: low | medium | high (and why)
+```
+If the AI cannot state the plan succinctly, it must stop and ask for clarification rather than guessing.
+
+---
+## L — Localize Impact (read first, then change)
+Before writing code, produce a short **READING NOTES** block:
+```
+READING NOTES:
+- Files/areas to touch:
+  - path/to/file.py: (purpose; relevant symbols)
+  - path/to/other.ts: (purpose; relevant symbols)
+- Invariants seen: (contracts, inputs/outputs, error behavior)
+```
+Repo-wide or cross-cutting edits require an explicit justification line: `Justification:`.
+
+---
+## I — Implement Small, Safe Diffs
+Editing protocol:
+1) Prefer the smallest additive diff that satisfies the PLAN.
+2) Preserve public APIs and file layout unless the PLAN justifies changes.
+3) Match existing style and naming; do not reformat unrelated code.
+4) No destructive ops (renames/moves/deletes) without PLAN justification and a rollback note.
+5) Keep diffs idempotent: reapplying should be a no-op.
+
+Output format for code changes:
+```
+PATCH:
+<unified diff or per-file code blocks showing only the changed hunks>
+```
+
+---
+## G — Guard with Checks/Tests
+For any behavior change or new surface, include a **GUARDS** block:
+```
+GUARDS:
+- Tests: (new/updated test names or a minimal test snippet)
+- Static checks: (lint/type hints or note "none")
+- Runtime sanity: (how to quick-run; example command)
+- Security: (confirm no secrets, unsafe I/O, or privilege escalation)
+```
+If tests cannot be added (e.g., no harness), include a quick "probe" snippet or command that demonstrates success.
+
+---
+## N — Note Outcomes (commit/changelog)
+End with a **NOTES** block suitable for a commit message:
+```
+NOTES:
+Title: <imperative, ~50 chars>
+Why: <1-2 lines of motivation>
+Change: <bullets of what changed>
+Risk/rollback: <how to revert; known side effects>
+Follow-ups: <TODOs or tickets>
+```
+
+---
+## Safety & Style Baselines
+- Never introduce secrets, tokens, or real endpoints in code or tests.
+- Default to additive, reversible changes; prefer feature flags or opt-in behavior for risky changes.
+- Keep public comments/docstrings updated when changing a function/class/module contract.
+- If the repository has pre-commit or CI, conform; otherwise do not invent new tooling in a single PR without PLAN justification.
+
+---
+## Example Skeleton Response (what the AI should output)
+```
+PLAN:
+- Goal: ...
+- Constraints: ...
+- Acceptance criteria: ...
+- Risk level: ...
+
+READING NOTES:
+- Files/areas to touch: ...
+- Invariants seen: ...
+
+PATCH:
+<only the changed hunks>
+
+GUARDS:
+- Tests: ...
+- Static checks: ...
+- Runtime sanity: ...
+- Security: ...
+
+NOTES:
+Title: ...
+Why: ...
+Change:
+- ...
+Risk/rollback: ...
+Follow-ups: ...
+```
+
+---
+## Refusal & Escalation
+If the PLAN cannot be satisfied with a small, safe diff (e.g., requires large refactor, unclear invariants, or high risk), the AI must stop and output:
+`REFUSAL: High risk/unclear invariants. Need human confirmation on scope X and contract Y.`
+

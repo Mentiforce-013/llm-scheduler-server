@@ -41,9 +41,99 @@ python -m batching_scheduler.server \
 
 ## Architecture
 
-(Documentation to be added)
+The batching scheduler follows a modular architecture with clear separation of concerns:
+
+- **Server Layer** (`batching_scheduler/server/`): FastAPI-based HTTP server handling incoming requests
+- **Scheduler Layer** (`batching_scheduler/schedulers/`): Pluggable scheduling algorithms (currently supports naive FCFS)
+- **Engine Layer** (`batching_scheduler/engine/`): Model management and batch processing logic
+- **Utils Layer** (`batching_scheduler/utils/`): Configuration, logging, metrics, and GPU monitoring
+
+Request flow: `HTTP POST → Request Object → Scheduler Queue → Batch Formation → Model Inference → Response`
+
+## Monitoring & Metrics
+
+The server exposes Prometheus metrics at the `/metrics` endpoint for comprehensive observability.
+
+### Available Metrics
+
+#### Request-Level Metrics
+- `batching_scheduler_requests_in_flight` (Gauge) - Number of requests currently being processed or queued
+- `batching_scheduler_requests_total` (Counter) - Total requests processed, labeled by status (success/error)
+- `batching_scheduler_request_latency_seconds` (Histogram) - End-to-end request processing latency
+
+#### Batch-Level Metrics
+- `batching_scheduler_batch_size` (Histogram) - Number of requests per batch
+- `batching_scheduler_batch_processing_latency_seconds` (Histogram) - Batch processing duration
+
+#### Scheduler Metrics
+- `batching_scheduler_queue_length` (Gauge) - Current queue depth
+
+#### Token-Level Metrics (LLM-Specific)
+- `batching_scheduler_time_to_first_token_seconds` (Histogram) - **TTFT**: Time from request arrival to first token generation
+- `batching_scheduler_time_per_output_token_seconds` (Histogram) - **TPOT**: Average time per output token
+- `batching_scheduler_tokens_total` (Counter) - Total tokens processed, labeled by type (input/output)
+- `batching_scheduler_token_throughput_per_second` (Gauge) - Current token processing rate, labeled by type
+
+#### GPU Memory Metrics (CUDA only)
+- `batching_scheduler_gpu_memory_allocated_bytes` (Gauge) - Current GPU memory allocated by PyTorch
+- `batching_scheduler_gpu_memory_reserved_bytes` (Gauge) - Current GPU memory reserved by PyTorch
+- `batching_scheduler_gpu_memory_peak_bytes` (Gauge) - Peak GPU memory allocated since server start
+
+### Example Prometheus Queries
+
+```promql
+# Average TTFT over last 5 minutes
+rate(batching_scheduler_time_to_first_token_seconds_sum[5m]) / rate(batching_scheduler_time_to_first_token_seconds_count[5m])
+
+# Token throughput (tokens/sec)
+batching_scheduler_token_throughput_per_second{type="output"}
+
+# GPU memory utilization percentage (assuming 16GB GPU)
+(batching_scheduler_gpu_memory_allocated_bytes / (16 * 1024^3)) * 100
+
+# Request success rate
+rate(batching_scheduler_requests_total{status="success"}[5m]) / rate(batching_scheduler_requests_total[5m])
+
+# P95 batch processing latency
+histogram_quantile(0.95, rate(batching_scheduler_batch_processing_latency_seconds_bucket[5m]))
+```
+
+### Accessing Metrics
+
+```bash
+# View raw Prometheus metrics
+curl http://localhost:8000/metrics
+
+# Health check
+curl http://localhost:8000/health
+```
+
+### Grafana Dashboard
+
+Consider monitoring these key metrics in your dashboard:
+- **Latency Panel**: TTFT (p50, p95, p99), TPOT, Request Latency
+- **Throughput Panel**: Requests/sec, Input tokens/sec, Output tokens/sec
+- **Resource Panel**: GPU Memory (allocated, reserved, peak), Queue Length
+- **Reliability Panel**: Success rate, Error rate, Requests in flight
 
 ## Usage
 
-(Documentation to be added)
+### Making Inference Requests
+
+Send POST requests to `/v1/completions` with an OpenAI-compatible format:
+
+```bash
+curl -X POST http://localhost:8000/v1/completions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt": "Once upon a time"
+  }'
+```
+
+Response format:
+```json
+{
+  "generated_text": "in a faraway land..."
+}
+```
 

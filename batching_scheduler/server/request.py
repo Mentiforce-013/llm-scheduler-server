@@ -16,6 +16,12 @@ class Request:
         self.completion_event: asyncio.Event = asyncio.Event()
         self.result: Optional[Dict[str, Any]] = None
         self.error: Optional[Exception] = None
+        
+        # Token-level metrics
+        self.first_token_time: Optional[float] = None
+        self.completion_time: Optional[float] = None
+        self.input_tokens: int = 0
+        self.output_tokens: int = 0
 
     def set_result(self, result: Dict[str, Any]):
         """Sets the successful result and notifies the waiting handler."""

@@ -8,8 +8,11 @@ from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 # This should be one of the first imports to ensure logging is configured.
 from batching_scheduler.utils.logging import setup_logging
-from batching_scheduler.utils.config import config
+from batching_scheduler.utils.config import config, parse_args
 from batching_scheduler.utils import metrics
+
+# Parse CLI args and update config
+config = parse_args()
 
 # Setup logging
 setup_logging(config)

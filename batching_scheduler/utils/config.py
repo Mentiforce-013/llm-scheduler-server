@@ -60,5 +60,14 @@ def parse_args() -> ServerConfig:
     return ServerConfig(**cli_args)
 
 
-# Global config instance
-config = parse_args()
+def _get_config() -> ServerConfig:
+    """Lazily creates the global config instance."""
+    try:
+        return parse_args()
+    except SystemExit:
+        # If arg parsing fails (e.g., in tests), return default config
+        return ServerConfig()
+
+
+# Global config instance (lazy initialization for test compatibility)
+config = ServerConfig()
