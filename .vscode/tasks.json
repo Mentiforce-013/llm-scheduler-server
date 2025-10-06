@@ -1,0 +1,83 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Run Tests",
+            "type": "shell",
+            "command": "python -m pytest tests/ -v",
+            "group": {
+                "kind": "test",
+                "isDefault": true
+            },
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Run Tests with Coverage",
+            "type": "shell",
+            "command": "python -m pytest tests/ -v --cov=batching_scheduler --cov-report=html",
+            "group": "test",
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Start FastAPI Server",
+            "type": "shell",
+            "command": "python -m batching_scheduler.server.main --device cpu",
+            "isBackground": true,
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "always",
+                "panel": "new"
+            }
+        },
+        {
+            "label": "Format Code (Black)",
+            "type": "shell",
+            "command": "black batching_scheduler/ tests/",
+            "presentation": {
+                "reveal": "silent"
+            }
+        },
+        {
+            "label": "Sort Imports (isort)",
+            "type": "shell",
+            "command": "isort batching_scheduler/ tests/",
+            "presentation": {
+                "reveal": "silent"
+            }
+        },
+        {
+            "label": "Lint (Ruff)",
+            "type": "shell",
+            "command": "ruff check batching_scheduler/ tests/",
+            "presentation": {
+                "reveal": "always"
+            }
+        },
+        {
+            "label": "Type Check (mypy)",
+            "type": "shell",
+            "command": "mypy batching_scheduler/",
+            "presentation": {
+                "reveal": "always"
+            }
+        },
+        {
+            "label": "Full Quality Check",
+            "dependsOn": [
+                "Format Code (Black)",
+                "Sort Imports (isort)",
+                "Lint (Ruff)",
+                "Type Check (mypy)",
+                "Run Tests"
+            ],
+            "dependsOrder": "sequence",
+            "group": "test"
+        }
+    ]
+}

@@ -1,0 +1,37 @@
+{
+    "recommendations": [
+        // Python Development
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-python.black-formatter",
+        "ms-python.isort",
+        "ms-python.pylint",
+        // Testing
+        "littlefoxteam.vscode-python-test-adapter",
+        // FastAPI/API Development
+        "rangav.vscode-thunder-client",
+        "humao.rest-client",
+        // Pydantic
+        "ms-python.vscode-pylance",
+        // Docker/Container (for deployment)
+        "ms-azuretools.vscode-docker",
+        // YAML/Config Files
+        "redhat.vscode-yaml",
+        // Git Integration
+        "mhutchie.git-graph",
+        "eamodio.gitlens",
+        // Markdown (for README)
+        "yzhang.markdown-all-in-one",
+        "davidanson.vscode-markdownlint",
+        // Code Quality
+        "charliermarsh.ruff",
+        "matangover.mypy",
+        // AI/Copilot
+        "github.copilot",
+        "github.copilot-chat",
+        // Utilities
+        "gruntfuggly.todo-tree",
+        "streetsidesoftware.code-spell-checker",
+        "editorconfig.editorconfig"
+    ]
+}

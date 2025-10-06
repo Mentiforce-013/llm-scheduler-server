@@ -1,0 +1,102 @@
+{
+    // Python Configuration
+    // NOTE: This is configured for Miniconda base environment
+    // If using a virtual environment, change to: "${workspaceFolder}/.venv/Scripts/python.exe"
+    // If using a named conda env, use: "C:\\Users\\garuc\\miniconda3\\envs\\YOUR_ENV_NAME\\python.exe"
+    "python.defaultInterpreterPath": "C:\\Users\\garuc\\miniconda3\\python.exe",
+    "python.terminal.activateEnvironment": true,
+    "python.condaPath": "C:\\Users\\garuc\\miniconda3\\Scripts\\conda.exe",
+    // Formatting
+    "editor.formatOnSave": true,
+    "editor.formatOnPaste": false,
+    "editor.rulers": [
+        88,
+        120
+    ],
+    "[python]": {
+        "editor.defaultFormatter": "ms-python.black-formatter",
+        "editor.formatOnSave": true,
+        "editor.codeActionsOnSave": {
+            "source.organizeImports": "explicit"
+        }
+    },
+    // Black Formatter
+    "black-formatter.args": [
+        "--line-length=88"
+    ],
+    // isort
+    "isort.args": [
+        "--profile=black"
+    ],
+    // Pylance/Type Checking
+    "python.analysis.typeCheckingMode": "basic",
+    "python.analysis.autoImportCompletions": true,
+    "python.analysis.diagnosticSeverityOverrides": {
+        "reportUnusedImport": "information",
+        "reportUnusedVariable": "information"
+    },
+    // Testing
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "python.testing.pytestArgs": [
+        "tests"
+    ],
+    "python.testing.autoTestDiscoverOnSaveEnabled": true,
+    // Linting
+    "python.linting.enabled": true,
+    "python.linting.pylintEnabled": false,
+    "python.linting.flake8Enabled": false,
+    "ruff.enable": true,
+    "ruff.organizeImports": true,
+    // File Associations
+    "files.associations": {
+        "*.cursorrules": "markdown",
+        ".env*": "properties"
+    },
+    // Exclude from file watcher
+    "files.watcherExclude": {
+        "**/.git/objects/**": true,
+        "**/.git/subtree-cache/**": true,
+        "**/node_modules/*/**": true,
+        "**/.hg/store/**": true,
+        "**/__pycache__/**": true,
+        "**/.pytest_cache/**": true,
+        "**/.venv/**": true,
+        "**/venv/**": true
+    },
+    // Editor
+    "editor.suggestSelection": "first",
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true,
+    "files.trimTrailingWhitespace": true,
+    "files.insertFinalNewline": true,
+    // Git
+    "git.autofetch": true,
+    "git.confirmSync": false,
+    // TODO Tree
+    "todo-tree.general.tags": [
+        "TODO",
+        "FIXME",
+        "NOTE",
+        "HACK",
+        "XXX",
+        "BUG"
+    ],
+    // Spell Checker
+    "cSpell.words": [
+        "batching",
+        "TTFT",
+        "TPOT",
+        "FCFS",
+        "vllm",
+        "fastapi",
+        "uvicorn",
+        "pydantic",
+        "transformers",
+        "pytorch",
+        "prometheus",
+        "cursorrules",
+        "tokenizer",
+        "huggingface"
+    ]
+}

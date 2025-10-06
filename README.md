@@ -24,9 +24,28 @@ This project provides a production-ready batching scheduler system designed for 
    cd batching-scheduler
    ```
 
-2. Install the dependencies:
+2. Create a virtual environment (recommended):
+
+   **Option A: Using venv**
+   ```bash
+   python -m venv .venv
+   source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+   ```
+
+   **Option B: Using Conda/Miniconda**
+   ```bash
+   conda create -n batching_scheduler python=3.10
+   conda activate batching_scheduler
+   ```
+
+3. Install the dependencies:
    ```bash
    pip install -r requirements.txt
+   ```
+
+4. For development, install additional tools:
+   ```bash
+   pip install -r requirements-dev.txt
    ```
 
 ### Running the Server
@@ -136,4 +155,75 @@ Response format:
   "generated_text": "in a faraway land..."
 }
 ```
+
+## Development
+
+### IDE Setup
+
+This project includes VS Code configuration for an optimal development experience:
+
+**Recommended Extensions** (auto-suggested when you open the project):
+- **Python** - Core Python support
+- **Pylance** - Fast, feature-rich language server
+- **Black Formatter** - Code formatting
+- **Ruff** - Fast Python linter
+- **Thunder Client / REST Client** - API testing
+- **GitLens** - Enhanced Git integration
+
+Install all recommended extensions:
+```bash
+# VS Code will prompt you, or open the Extensions panel and search for "@recommended"
+```
+
+**Pre-configured Features:**
+- Auto-formatting on save (Black, 88 char line length)
+- Import sorting (isort, Black-compatible)
+- Type checking (Pylance, basic mode)
+- Test discovery and execution
+- Debug configurations for server and tests
+- Custom tasks (test, lint, format)
+
+### Running Tests
+
+```bash
+# Run all tests
+python -m pytest tests/ -v
+
+# Run with coverage
+python -m pytest tests/ --cov=batching_scheduler --cov-report=html
+
+# Run specific test file
+python -m pytest tests/test_metrics.py -v
+
+# Run tests in VS Code: Use Testing panel or Ctrl+Shift+P → "Test: Run All Tests"
+```
+
+### Code Quality
+
+```bash
+# Format code
+black batching_scheduler/ tests/
+
+# Sort imports
+isort batching_scheduler/ tests/
+
+# Lint
+ruff check batching_scheduler/ tests/
+
+# Type check
+mypy batching_scheduler/
+
+# Run all quality checks (via VS Code task)
+# Ctrl+Shift+P → "Tasks: Run Task" → "Full Quality Check"
+```
+
+### Debugging
+
+VS Code launch configurations are included:
+- **Python: FastAPI Server** - Debug the server with breakpoints
+- **Python: Current File** - Debug the currently open Python file
+- **Python: Pytest Current File** - Debug tests in the current file
+- **Python: All Tests** - Debug all tests
+
+Press `F5` or use the Debug panel.
 
