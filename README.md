@@ -144,6 +144,236 @@ curl http://localhost:8000/health
 - **`/metrics/json`** - Structured JSON with all metrics grouped by name
 - **`/metrics/csv`** - CSV export with headers for Excel/analysis tools
 - **`/metrics/summary`** - Simplified JSON with key aggregated statistics
+- **`/metrics/throughput-latency`** - Correlated throughput & latency data for performance curves
+
+### GPU Monitoring Architecture
+
+The server uses a **three-tier approach** to metrics collection, designed to minimize impact on inference performance:
+
+#### Tier 1: Application Metrics (In-Process) ✅
+
+Collected directly in the inference server's critical path:
+- Request latency, TTFT, TPOT
+- Throughput (requests/sec, tokens/sec)
+- Batch sizes, queue length
+- Token counts
+
+**Why in-process**: These metrics require application context (request IDs, batch timing) only available in the server.
+
+**Performance**: ~50-200 nanoseconds per metric update (negligible overhead)
+
+**Exposed**: `http://localhost:8000/metrics`
+
+#### Tier 2: PyTorch GPU Memory (Background Thread) ⚠️
+
+Lightweight GPU memory stats collected in a separate thread:
+- `torch.cuda.memory_allocated()`
+- `torch.cuda.memory_reserved()`
+- `torch.cuda.max_memory_allocated()`
+
+**Why background thread**: These calls can block for 100-500μs. Running in a separate thread prevents blocking the main event loop.
+
+**Configuration**:
+```bash
+# Adjust polling interval (default: 1.0 second)
+export BATCHING_GPU_MONITORING_INTERVAL=2.0
+```
+
+**Performance**: Zero impact on critical path (runs in parallel)
+
+**Exposed**: `http://localhost:8000/metrics` (same endpoint, joined with app metrics)
+
+#### Tier 3: Comprehensive GPU Metrics (Sidecar) 🎯
+
+For production deployments, use **NVIDIA DCGM Exporter** as a sidecar container:
+
+**Metrics provided**:
+- GPU utilization (SM, memory, tensor cores)
+- Power consumption and temperature
+- Memory bandwidth utilization
+- PCIe/NVLink throughput
+- ECC errors and XID errors
+- Clock frequencies
+
+**Deployment**: See [Docker Compose Example](#docker-compose-deployment)
+
+**Exposed**: `http://localhost:9400/metrics` (separate endpoint)
+
+**Why sidecar**: DCGM provides production-grade GPU telemetry without modifying application code.
+
+#### Joining App-Level and GPU-Level Metrics
+
+Use Prometheus to correlate metrics across tiers:
+
+```promql
+# P95 request latency correlated with GPU utilization
+histogram_quantile(0.95, rate(batching_scheduler_request_latency_seconds_bucket[1m]))
+and on(instance)
+DCGM_FI_DEV_GPU_UTIL
+
+# Token throughput vs GPU memory usage
+rate(batching_scheduler_tokens_total{type="output"}[1m])
+and on(instance)
+(DCGM_FI_DEV_FB_USED / DCGM_FI_DEV_FB_FREE * 100)
+
+# Batch size vs GPU power consumption
+avg_over_time(batching_scheduler_batch_size_sum[1m])
+and on(instance)
+DCGM_FI_DEV_POWER_USAGE
+```
+
+### Time-Series Metrics History
+
+The server provides event-driven metrics history collection with the `/metrics/history` endpoint:
+
+```bash
+# Get last 5 minutes of history
+curl "http://localhost:8000/metrics/history?window=300"
+
+# Get all available history
+curl "http://localhost:8000/metrics/history"
+```
+
+**Response format**:
+```json
+{
+  "data_points": [
+    {
+      "timestamp": 1728198765.123,
+      "throughput": {
+        "tokens_per_second_input": 120,
+        "tokens_per_second_output": 150,
+        "requests_in_flight": 3
+      },
+      "latency": {
+        "request": {"count": 42, "sum": 18.9, "average": 0.45},
+        "ttft": {"count": 42, "sum": 5.04, "average": 0.12},
+        "tpot": {"count": 42, "sum": 0.42, "average": 0.01}
+      },
+      "percentiles": {
+        "request_latency": {"p50": 0.42, "p95": 0.65, "p99": 0.92},
+        "ttft": {"p50": 0.11, "p95": 0.15, "p99": 0.18},
+        "tpot": {"p50": 0.009, "p95": 0.012, "p99": 0.015}
+      },
+      "metadata": {
+        "queue_length": 2,
+        "batch_size_avg": 4.2
+      },
+      "collection_trigger": "batch_completion"
+    }
+  ],
+  "count": 1000,
+  "buffer_size": 1000,
+  "buffer_max_size": 1000
+}
+```
+
+**Collection strategy**: Hybrid event-driven + timeout
+- Collects immediately after batch processing (low latency)
+- Falls back to timeout if idle (captures zero throughput periods)
+- Configurable buffer size and collection interval
+
+**Configuration**:
+```bash
+export BATCHING_METRICS_HISTORY_ENABLED=true      # Enable/disable
+export BATCHING_METRICS_HISTORY_SIZE=1000         # Max data points
+export BATCHING_METRICS_HISTORY_INTERVAL=5.0      # Max seconds between collections
+```
+
+### Docker Compose Deployment
+
+Deploy the complete monitoring stack with Docker Compose:
+
+```bash
+# Start all services (server + DCGM + Prometheus + Grafana)
+docker-compose up -d
+
+# Check status
+docker-compose ps
+
+# View logs
+docker-compose logs -f llm-server
+docker-compose logs -f dcgm-exporter
+
+# Access services
+# - LLM Server: http://localhost:8000
+# - Prometheus: http://localhost:9090
+# - Grafana: http://localhost:3000 (admin/admin)
+# - DCGM Exporter: http://localhost:9400/metrics
+
+# Stop all services
+docker-compose down
+```
+
+**Services included**:
+1. **llm-server** - Main inference server (port 8000)
+2. **dcgm-exporter** - NVIDIA GPU metrics (port 9400)
+3. **prometheus** - Metrics aggregation (port 9090)
+4. **grafana** - Visualization dashboards (port 3000)
+
+**Prometheus configuration** (`prometheus.yml`):
+```yaml
+scrape_configs:
+  # Application-level metrics
+  - job_name: 'llm-inference-app'
+    static_configs:
+      - targets: ['llm-server:8000']
+        labels:
+          service: 'llm-inference'
+          tier: 'application'
+
+  # GPU-level metrics
+  - job_name: 'llm-inference-gpu'
+    static_configs:
+      - targets: ['dcgm-exporter:9400']
+        labels:
+          service: 'llm-inference'
+          tier: 'infrastructure'
+```
+
+### Plotting Throughput-Latency Curves
+
+To generate throughput vs. latency performance curves:
+
+```python
+import requests
+import time
+import matplotlib.pyplot as plt
+
+# Collect data points under different loads
+data_points = []
+
+for duration in range(60):  # Collect for 60 seconds
+    response = requests.get('http://localhost:8000/metrics/throughput-latency')
+    data = response.json()
+
+    data_points.append({
+        'throughput': data['throughput']['tokens_per_second_output'],
+        'latency_p50': data['percentiles']['request_latency']['p50'],
+        'latency_p95': data['percentiles']['request_latency']['p95'],
+        'latency_p99': data['percentiles']['request_latency']['p99'],
+        'ttft_p95': data['percentiles']['ttft']['p95'],
+        'queue_length': data['metadata']['queue_length']
+    })
+    time.sleep(1)
+
+# Plot throughput vs latency
+throughputs = [d['throughput'] for d in data_points]
+latencies_p95 = [d['latency_p95'] for d in data_points]
+
+plt.figure(figsize=(10, 6))
+plt.scatter(throughputs, latencies_p95)
+plt.xlabel('Throughput (tokens/sec)')
+plt.ylabel('P95 Latency (seconds)')
+plt.title('Throughput vs. P95 Latency')
+plt.grid(True)
+plt.show()
+```
+
+**Key metrics for performance analysis:**
+- **X-axis (Throughput)**: `throughput.tokens_per_second_output`
+- **Y-axis (Latency)**: `percentiles.request_latency.p50/p95/p99`
+- **Additional dimensions**: TTFT, TPOT, queue length
 
 ### Grafana Dashboard
 

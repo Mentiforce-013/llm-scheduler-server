@@ -1,0 +1,41 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: 'llm-inference'
+    environment: 'development'
+
+# Scrape configurations
+scrape_configs:
+  # Application-level metrics (TTFT, TPOT, throughput, latency)
+  - job_name: 'llm-inference-app'
+    static_configs:
+      - targets: ['llm-server:8000']
+        labels:
+          service: 'llm-inference'
+          tier: 'application'
+          instance: 'llm-server-1'
+    metrics_path: '/metrics'
+    scrape_interval: 5s
+
+  # GPU-level metrics (utilization, VRAM, power, temperature)
+  - job_name: 'llm-inference-gpu'
+    static_configs:
+      - targets: ['dcgm-exporter:9400']
+        labels:
+          service: 'llm-inference'
+          tier: 'infrastructure'
+          instance: 'llm-server-1'
+    metrics_path: '/metrics'
+    scrape_interval: 5s
+
+# Example alert rules (optional - create alerting.yml for these)
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: []
+
+# Example recording rules for pre-computed queries
+# rule_files:
+#   - 'rules.yml'
+

@@ -33,6 +33,14 @@ class ServerConfig(BaseSettings):
     trust_remote_code: bool = False
     device: str = "cuda"
 
+    # GPU Monitoring (Tier 2: Background thread)
+    gpu_monitoring_interval: float = 1.0  # Seconds between GPU memory polls
+
+    # Metrics History (Time-series collection)
+    metrics_history_enabled: bool = True
+    metrics_history_size: int = 1000      # Max data points in buffer
+    metrics_history_interval: float = 5.0  # Max seconds between collections (timeout)
+
 
 def parse_args() -> ServerConfig:
     """Parses command-line arguments to override default and environment settings."""

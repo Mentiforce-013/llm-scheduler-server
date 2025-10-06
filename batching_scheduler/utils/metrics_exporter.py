@@ -163,3 +163,162 @@ def get_summary_stats() -> Dict[str, Any]:
 
     return stats
 
+
+def get_throughput_latency_data() -> Dict[str, Any]:
+    """
+    Extract throughput and latency metrics suitable for plotting curves.
+
+    Returns data points correlating:
+    - Request throughput (derived from rate of requests)
+    - Token throughput (tokens/sec)
+    - Latency percentiles (p50, p95, p99) from histograms
+    - TTFT and TPOT statistics
+
+    Ideal for generating throughput-latency performance curves.
+    """
+    samples = get_metric_samples()
+
+    data = {
+        "throughput": {
+            "tokens_per_second_input": 0,
+            "tokens_per_second_output": 0,
+            "requests_in_flight": 0
+        },
+        "latency": {
+            "request": {"samples": [], "count": 0, "sum": 0},
+            "ttft": {"samples": [], "count": 0, "sum": 0},
+            "tpot": {"samples": [], "count": 0, "sum": 0},
+            "batch_processing": {"samples": [], "count": 0, "sum": 0}
+        },
+        "percentiles": {},
+        "metadata": {
+            "queue_length": 0,
+            "batch_size_avg": 0
+        }
+    }
+
+    # Collect histogram data
+    histogram_buckets = {
+        "request_latency": {},
+        "ttft": {},
+        "tpot": {},
+        "batch_processing": {}
+    }
+
+    for sample in samples:
+        name = sample["name"]
+        value = sample["value"]
+        labels = sample["labels"]
+
+        # Throughput metrics
+        if "token_throughput" in name:
+            token_type = labels.get("type", "unknown")
+            data["throughput"][f"tokens_per_second_{token_type}"] = value
+        elif "requests_in_flight" in name:
+            data["throughput"]["requests_in_flight"] = value
+
+        # Histogram buckets and stats
+        elif "request_latency_seconds" in name:
+            if "_bucket" in name:
+                le = labels.get("le", "inf")
+                histogram_buckets["request_latency"][le] = value
+            elif "_count" in name:
+                data["latency"]["request"]["count"] = value
+            elif "_sum" in name:
+                data["latency"]["request"]["sum"] = value
+
+        elif "time_to_first_token" in name:
+            if "_bucket" in name:
+                le = labels.get("le", "inf")
+                histogram_buckets["ttft"][le] = value
+            elif "_count" in name:
+                data["latency"]["ttft"]["count"] = value
+            elif "_sum" in name:
+                data["latency"]["ttft"]["sum"] = value
+
+        elif "time_per_output_token" in name:
+            if "_bucket" in name:
+                le = labels.get("le", "inf")
+                histogram_buckets["tpot"][le] = value
+            elif "_count" in name:
+                data["latency"]["tpot"]["count"] = value
+            elif "_sum" in name:
+                data["latency"]["tpot"]["sum"] = value
+
+        elif "batch_processing_latency" in name:
+            if "_bucket" in name:
+                le = labels.get("le", "inf")
+                histogram_buckets["batch_processing"][le] = value
+            elif "_count" in name:
+                data["latency"]["batch_processing"]["count"] = value
+            elif "_sum" in name:
+                data["latency"]["batch_processing"]["sum"] = value
+
+        # Metadata
+        elif "queue_length" in name:
+            data["metadata"]["queue_length"] = value
+
+    # Calculate percentiles from histogram buckets
+    for metric_name, buckets in histogram_buckets.items():
+        if buckets:
+            data["percentiles"][metric_name] = _calculate_percentiles(buckets)
+
+    # Calculate averages
+    for latency_type, latency_data in data["latency"].items():
+        if latency_data["count"] > 0:
+            latency_data["average"] = latency_data["sum"] / latency_data["count"]
+        else:
+            latency_data["average"] = 0
+
+    return data
+
+
+def _calculate_percentiles(buckets: Dict[str, float]) -> Dict[str, float]:
+    """
+    Calculate percentiles from Prometheus histogram buckets.
+
+    Args:
+        buckets: Dictionary of {upper_bound: cumulative_count}
+
+    Returns:
+        Dictionary with p50, p95, p99 values
+    """
+    # Sort buckets by upper bound
+    sorted_buckets = sorted(
+        [(float(le) if le != "inf" else float('inf'), count)
+         for le, count in buckets.items()],
+        key=lambda x: x[0]
+    )
+
+    if not sorted_buckets or sorted_buckets[-1][1] == 0:
+        return {"p50": 0, "p95": 0, "p99": 0}
+
+    total_count = sorted_buckets[-1][1]  # Total observations
+
+    percentiles = {}
+    for p_name, p_value in [("p50", 0.50), ("p95", 0.95), ("p99", 0.99)]:
+        target_count = total_count * p_value
+
+        # Find bucket containing this percentile
+        for i, (upper_bound, cum_count) in enumerate(sorted_buckets):
+            if cum_count >= target_count:
+                # Linear interpolation within bucket
+                if i == 0:
+                    lower_bound = 0
+                    lower_count = 0
+                else:
+                    lower_bound = sorted_buckets[i-1][0]
+                    lower_count = sorted_buckets[i-1][1]
+
+                if cum_count == lower_count:
+                    percentiles[p_name] = upper_bound
+                else:
+                    # Interpolate
+                    fraction = (target_count - lower_count) / (cum_count - lower_count)
+                    percentiles[p_name] = lower_bound + fraction * (upper_bound - lower_bound)
+                break
+        else:
+            percentiles[p_name] = sorted_buckets[-1][0]
+
+    return percentiles
+

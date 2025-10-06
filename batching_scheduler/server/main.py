@@ -13,7 +13,8 @@ from batching_scheduler.utils import metrics
 from batching_scheduler.utils.metrics_exporter import (
     export_metrics_json,
     export_metrics_csv,
-    get_summary_stats
+    get_summary_stats,
+    get_throughput_latency_data
 )
 
 # Parse CLI args and update config
@@ -114,6 +115,100 @@ def get_metrics_summary():
     Ideal for simple monitoring dashboards.
     """
     return JSONResponse(content=get_summary_stats())
+
+
+@app.get("/metrics/throughput-latency", status_code=HTTPStatus.OK)
+def get_throughput_latency():
+    """
+    Get throughput and latency data for performance curve plotting.
+
+    Returns correlated data points including:
+    - Throughput: tokens/sec (input/output), requests in flight
+    - Latency: average and percentiles (p50, p95, p99) for:
+      * End-to-end request latency
+      * TTFT (Time to First Token)
+      * TPOT (Time Per Output Token)
+      * Batch processing latency
+    - Metadata: queue length, batch sizes
+
+    Perfect for generating throughput-latency performance curves
+    and analyzing system behavior under different loads.
+
+    Example use case:
+      Collect this endpoint periodically under varying load
+      to plot latency (y-axis) vs throughput (x-axis) curves.
+    """
+    return JSONResponse(content=get_throughput_latency_data())
+
+
+@app.get("/metrics/history", status_code=HTTPStatus.OK)
+def get_metrics_history(window: int = None):
+    """
+    Get time-series metrics history for analysis and visualization.
+
+    This endpoint provides historical data points collected via
+    event-driven mechanism (triggered on batch completion) with
+    timeout fallback (captures idle periods).
+
+    Query Parameters:
+        window: Optional time window in seconds (e.g., ?window=60 for last minute).
+                If omitted, returns all available history.
+
+    Returns:
+        JSON object containing:
+        - data_points: Array of timestamped metrics snapshots
+        - count: Number of data points returned
+        - window_seconds: Requested time window (or null for all)
+        - oldest_timestamp: Unix epoch of oldest point (or null if empty)
+        - newest_timestamp: Unix epoch of newest point (or null if empty)
+
+    Each data point includes:
+        - timestamp: Unix epoch time (float)
+        - throughput: {tokens_per_second_input, tokens_per_second_output, requests_in_flight}
+        - latency: {request, ttft, tpot, batch_processing} with count, sum, average
+        - percentiles: {request_latency, ttft, tpot, batch_processing} with p50, p95, p99
+        - metadata: {queue_length, batch_size_avg}
+        - collection_trigger: "batch_completion" or "timeout" (event vs polling)
+
+    Examples:
+        # Get last 5 minutes of history
+        GET /metrics/history?window=300
+
+        # Get all available history
+        GET /metrics/history
+
+        # Plot throughput over time
+        import requests, matplotlib.pyplot as plt
+        resp = requests.get("http://localhost:8000/metrics/history?window=600")
+        data = resp.json()["data_points"]
+        times = [p["timestamp"] for p in data]
+        throughput = [p["throughput"]["tokens_per_second_output"] for p in data]
+        plt.plot(times, throughput)
+        plt.xlabel("Time"); plt.ylabel("Tokens/sec"); plt.show()
+
+    Notes:
+        - Collection is event-driven: immediate capture after batch processing
+        - Timeout fallback ensures idle periods (zero throughput) are recorded
+        - Buffer is circular: oldest data evicted when full (default: 1000 points)
+        - Disable via config: metrics_history_enabled=false
+    """
+    if not server.metrics_history:
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_IMPLEMENTED,
+            detail="Metrics history is disabled. Enable with metrics_history_enabled=true in config."
+        )
+
+    history = server.metrics_history.get_history(window_seconds=window)
+
+    return JSONResponse(content={
+        "data_points": history,
+        "count": len(history),
+        "window_seconds": window,
+        "oldest_timestamp": history[0]["timestamp"] if history else None,
+        "newest_timestamp": history[-1]["timestamp"] if history else None,
+        "buffer_size": server.metrics_history.size(),
+        "buffer_max_size": server.config.metrics_history_size
+    })
 
 
 @app.get("/v1/models", status_code=HTTPStatus.OK)
