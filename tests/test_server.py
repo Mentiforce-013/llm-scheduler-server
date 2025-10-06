@@ -76,7 +76,7 @@ class TestServerIntegration(unittest.TestCase):
         """Test that the /metrics endpoint returns Prometheus metrics."""
         response = self.client.get("/metrics")
         self.assertEqual(response.status_code, 200)
-        
+
         # Check for some key metrics in the output
         metrics_text = response.content.decode('utf-8')
         self.assertIn("batching_scheduler_requests_total", metrics_text)
@@ -84,6 +84,45 @@ class TestServerIntegration(unittest.TestCase):
         self.assertIn("batching_scheduler_time_to_first_token_seconds", metrics_text)
         self.assertIn("batching_scheduler_time_per_output_token_seconds", metrics_text)
         self.assertIn("batching_scheduler_tokens_total", metrics_text)
+
+    def test_metrics_json_endpoint(self):
+        """Test that the /metrics/json endpoint returns JSON formatted metrics."""
+        response = self.client.get("/metrics/json")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/json")
+
+        data = response.json()
+        self.assertIn("metrics", data)
+        self.assertIn("total_metrics", data)
+        self.assertIsInstance(data["metrics"], dict)
+        self.assertGreater(data["total_metrics"], 0)
+
+    def test_metrics_csv_endpoint(self):
+        """Test that the /metrics/csv endpoint returns CSV formatted metrics."""
+        response = self.client.get("/metrics/csv")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "text/csv; charset=utf-8")
+
+        csv_text = response.content.decode('utf-8')
+        # Check CSV has header
+        self.assertIn("metric_name", csv_text)
+        self.assertIn("metric_type", csv_text)
+        self.assertIn("value", csv_text)
+        # Check has data
+        lines = csv_text.strip().split('\n')
+        self.assertGreater(len(lines), 1)  # Header + at least one data row
+
+    def test_metrics_summary_endpoint(self):
+        """Test that the /metrics/summary endpoint returns aggregated stats."""
+        response = self.client.get("/metrics/summary")
+        self.assertEqual(response.status_code, 200)
+
+        data = response.json()
+        # Check structure
+        self.assertIn("requests", data)
+        self.assertIn("batching", data)
+        self.assertIn("tokens", data)
+        self.assertIn("gpu", data)
 
     def tearDown(self):
         # Exit the client context to trigger shutdown

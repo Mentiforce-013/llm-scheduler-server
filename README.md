@@ -119,13 +119,31 @@ histogram_quantile(0.95, rate(batching_scheduler_batch_processing_latency_second
 
 ### Accessing Metrics
 
+The server provides metrics in multiple formats:
+
 ```bash
-# View raw Prometheus metrics
+# Prometheus text format (for Prometheus scraping)
 curl http://localhost:8000/metrics
+
+# JSON format (for programmatic access)
+curl http://localhost:8000/metrics/json
+
+# CSV format (for spreadsheets and data analysis)
+curl http://localhost:8000/metrics/csv > metrics.csv
+
+# Summary format (aggregated key stats)
+curl http://localhost:8000/metrics/summary
 
 # Health check
 curl http://localhost:8000/health
 ```
+
+**Metrics Export Formats:**
+
+- **`/metrics`** - Prometheus text format (default for monitoring)
+- **`/metrics/json`** - Structured JSON with all metrics grouped by name
+- **`/metrics/csv`** - CSV export with headers for Excel/analysis tools
+- **`/metrics/summary`** - Simplified JSON with key aggregated statistics
 
 ### Grafana Dashboard
 

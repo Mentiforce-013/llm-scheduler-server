@@ -1,5 +1,5 @@
 from fastapi import FastAPI, Request as FastAPIRequest, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
 from http import HTTPStatus
 import uvicorn
 import logging
@@ -10,6 +10,11 @@ from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 from batching_scheduler.utils.logging import setup_logging
 from batching_scheduler.utils.config import config, parse_args
 from batching_scheduler.utils import metrics
+from batching_scheduler.utils.metrics_exporter import (
+    export_metrics_json,
+    export_metrics_csv,
+    get_summary_stats
+)
 
 # Parse CLI args and update config
 config = parse_args()
@@ -64,8 +69,51 @@ async def health_check():
 
 @app.get("/metrics", status_code=HTTPStatus.OK)
 def get_metrics():
-    """Prometheus metrics endpoint."""
+    """Prometheus metrics endpoint (text format)."""
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/metrics/json", status_code=HTTPStatus.OK)
+def get_metrics_json():
+    """
+    Export metrics in JSON format.
+
+    Returns all Prometheus metrics as structured JSON, grouped by metric name.
+    Useful for programmatic access and custom dashboards.
+    """
+    return JSONResponse(content=export_metrics_json())
+
+
+@app.get("/metrics/csv", status_code=HTTPStatus.OK)
+def get_metrics_csv():
+    """
+    Export metrics in CSV format.
+
+    Returns all Prometheus metrics as CSV with headers:
+    metric_name, metric_type, value, labels, timestamp, documentation
+    """
+    csv_data = export_metrics_csv()
+    return Response(
+        content=csv_data,
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=metrics.csv"}
+    )
+
+
+@app.get("/metrics/summary", status_code=HTTPStatus.OK)
+def get_metrics_summary():
+    """
+    Get a summary of key metrics.
+
+    Returns aggregated statistics for:
+    - Requests (in flight, total by status)
+    - Batching (queue length)
+    - Tokens (total counts, throughput)
+    - GPU memory (allocated, reserved, peak)
+
+    Ideal for simple monitoring dashboards.
+    """
+    return JSONResponse(content=get_summary_stats())
 
 
 @app.get("/v1/models", status_code=HTTPStatus.OK)
@@ -95,17 +143,17 @@ async def create_completion(fastapi_request: FastAPIRequest):
     """
     start_time = time.time()
     metrics.REQUESTS_IN_FLIGHT.inc()
-    
+
     try:
         request_data = await fastapi_request.json()
-        
+
         # Create a request object and add it to the scheduler
         request = await server.add_request(request_data)
         logger.info(f"Received request {request.request_id}")
-        
+
         # Wait for the request to be processed
         await request.wait_for_completion()
-        
+
         # Return the result or raise an error
         if request.error:
             logger.error(f"Request {request.request_id} failed: {request.error}")
@@ -114,7 +162,7 @@ async def create_completion(fastapi_request: FastAPIRequest):
                 status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
                 detail=str(request.error)
             )
-        
+
         logger.info(f"Request {request.request_id} completed successfully.")
         metrics.REQUESTS_TOTAL.labels(status='success').inc()
         return request.result
