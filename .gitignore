@@ -87,9 +87,12 @@ target/
 profile_default/
 ipython_config.py
 
-# Cursor chat history
-chat_history/
-
+# Cursor
+cursor_artifacts/
+cursor_references/
+LLMRequestScheduler/
+.cursor/*
+.cursor
 # pyenv
 #   For a library or package, you might want to ignore these files since the code is
 #   intended to run in multiple environments; otherwise, check them in:

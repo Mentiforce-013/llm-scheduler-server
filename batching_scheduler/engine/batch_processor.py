@@ -58,7 +58,7 @@ class BatchProcessor:
 
         # Record time to first token (approximated as start of generation)
         first_token_time = time.time()
-        
+
         # Generate outputs
         with torch.no_grad():
             outputs = self.model.generate(
@@ -70,11 +70,11 @@ class BatchProcessor:
         # Calculate generation metrics
         generation_end_time = time.time()
         generation_duration = generation_end_time - generation_start_time
-        
+
         # Track output tokens (total outputs - inputs)
         output_token_count = outputs.numel() - input_token_count
         metrics.TOKENS_PROCESSED.labels(type="output").inc(output_token_count)
-        
+
         # Calculate TPOT (Time Per Output Token)
         if output_token_count > 0:
             tpot = generation_duration / output_token_count
@@ -85,21 +85,36 @@ class BatchProcessor:
 
         results = []
         tokens_per_request = output_token_count // len(batch) if len(batch) > 0 else 0
-        
+
         for i, output_text in enumerate(decoded_outputs):
             # Remove the original prompt from the output
             generated_text = output_text[len(prompts[i]):]
-            
+
             # Store token counts and timing in request
             batch[i].first_token_time = first_token_time
             batch[i].completion_time = generation_end_time
             batch[i].input_tokens = inputs["input_ids"][i].shape[0]
             batch[i].output_tokens = tokens_per_request
-            
+
             # Record TTFT for this request
             ttft = first_token_time - batch[i].arrival_time
             metrics.TTFT.observe(ttft)
-            
-            results.append({"generated_text": generated_text.strip()})
+
+            results.append({
+                "id": f"cmpl-{batch[i].request_id}",
+                "object": "text_completion",
+                "created": int(time.time()),
+                "model": self.model_name,
+                "choices": [{
+                    "text": generated_text.strip(),
+                    "index": 0,
+                    "finish_reason": "length"  # or "stop"
+                }],
+                "usage": {
+                    "prompt_tokens": batch[i].input_tokens,
+                    "completion_tokens": batch[i].output_tokens,
+                    "total_tokens": batch[i].input_tokens + batch[i].output_tokens
+    }
+})
 
         return results

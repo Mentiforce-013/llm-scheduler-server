@@ -33,6 +33,19 @@ class ServerConfig(BaseSettings):
     trust_remote_code: bool = False
     device: str = "cuda"
 
+    # vLLM Engine configuration (only used when scheduler="vllm")
+    tensor_parallel_size: int = 1
+    gpu_memory_utilization: float = 0.9
+    max_model_len: Optional[int] = None
+    dtype: str = "auto"  # "auto", "half", "float16", "bfloat16", "float32"
+    quantization: Optional[str] = None  # "awq", "gptq", "squeezellm", "fp8"
+
+    # vLLM handoff/proxy modes
+    vllm_mode: str = "embed"  # one of: embed | proxy | spawn
+    vllm_host: str = "127.0.0.1"
+    vllm_port: int = 8001
+    vllm_base_url: Optional[str] = None  # if not set, derived from host:port
+
     # GPU Monitoring (Tier 2: Background thread)
     gpu_monitoring_interval: float = 1.0  # Seconds between GPU memory polls
 
@@ -65,12 +78,22 @@ def parse_args() -> ServerConfig:
     parser.add_argument("--trust-remote-code", action="store_true", help="Trust remote code for models")
     parser.add_argument("--device", type=str, help="Device to run the model on (e.g., 'cuda', 'cpu')")
 
+    # vLLM handoff/proxy args
+    parser.add_argument("--vllm-mode", type=str, choices=["embed", "proxy", "spawn"], help="vLLM integration mode: embed | proxy | spawn")
+    parser.add_argument("--vllm-host", type=str, help="Host for vLLM child/external server (proxy/spawn modes)")
+    parser.add_argument("--vllm-port", type=int, help="Port for vLLM child/external server (proxy/spawn modes)")
+    parser.add_argument("--vllm-base-url", type=str, help="Base URL for external vLLM server, e.g. http://127.0.0.1:8001 (overrides host/port)")
+
     args = parser.parse_args()
 
     # Create a dictionary of provided arguments, filtering out None values
     cli_args = {k: v for k, v in vars(args).items() if v is not None}
 
-    return ServerConfig(**cli_args)
+    cfg = ServerConfig(**cli_args)
+    # Derive base URL if not provided
+    if cfg.vllm_base_url is None:
+        cfg.vllm_base_url = f"http://{cfg.vllm_host}:{cfg.vllm_port}"
+    return cfg
 
 
 def _get_config() -> ServerConfig:

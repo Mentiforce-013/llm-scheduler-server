@@ -26,6 +26,7 @@ dependencies = [
     "accelerate",
     "python-json-logger",
     "prometheus-client",
+    "httpx",
 ]
 
 [project.urls]
@@ -34,3 +35,7 @@ dependencies = [
 
 [project.scripts]
 run_tests = "batching_scheduler.run_tests:main"
+
+[tool.setuptools.packages.find]
+include = ["batching_scheduler*"]
+exclude = ["cursor_artifacts*", "cursor_references*", "llm-benchmark-client*", "tests*"]

@@ -85,7 +85,7 @@ class AsyncGPUMonitor:
                 f"CUDA device requested ({device}) but CUDA not available. "
                 "GPU monitoring will be disabled."
             )
-        
+
         # Initialize pynvml for GPU utilization monitoring (if available)
         if self.cuda_available and PYNVML_AVAILABLE:
             try:
@@ -152,7 +152,7 @@ class AsyncGPUMonitor:
                 logger.info("GPU monitoring stopped cleanly")
 
         self._thread = None
-        
+
         # Shutdown pynvml if it was initialized
         if self._nvml_initialized:
             try:
@@ -195,13 +195,13 @@ class AsyncGPUMonitor:
                 metrics.GPU_MEMORY_ALLOCATED.set(allocated)
                 metrics.GPU_MEMORY_RESERVED.set(reserved)
                 metrics.GPU_MEMORY_PEAK.set(peak)
-                
+
                 # Update metrics in MB (for client compatibility)
                 allocated_mb = allocated / (1024 ** 2)
                 reserved_mb = reserved / (1024 ** 2)
                 metrics.GPU_MEMORY_ALLOCATED_MB.set(allocated_mb)
                 metrics.GPU_MEMORY_RESERVED_MB.set(reserved_mb)
-                
+
                 # Collect GPU utilization if pynvml is available
                 utilization_percent = None
                 if self._nvml_initialized and self._nvml_handle:
