@@ -93,7 +93,28 @@ class BatchingServer:
             except asyncio.CancelledError:
                 pass  # Expected
 
-        # TODO: Add logic to process any remaining requests in the queue
+        # Process any remaining requests in the queue
+        remaining_count = 0
+        if self.scheduler.has_pending_requests():
+            # Notify all remaining requests that server is shutting down
+            shutdown_error = RuntimeError("Server is shutting down")
+            while self.scheduler.has_pending_requests():
+                batch, batch_size = self.scheduler.get_batch() if hasattr(self.scheduler, 'get_batch') else ([], 0)
+                if batch_size == 0:
+                    # Fallback: directly access queue if get_batch doesn't return anything
+                    if hasattr(self.scheduler, 'queue') and self.scheduler.queue:
+                        request = self.scheduler.queue.popleft()
+                        request.set_error(shutdown_error)
+                        remaining_count += 1
+                    else:
+                        break
+                else:
+                    for request in batch:
+                        request.set_error(shutdown_error)
+                        remaining_count += 1
+
+            logger.warning(f"Cancelled {remaining_count} pending requests due to shutdown")
+
         logger.info("BatchingServer shutdown complete.")
 
     async def add_request(self, request_data: Dict[str, Any]) -> Request:

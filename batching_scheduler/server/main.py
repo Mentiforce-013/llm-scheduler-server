@@ -4,6 +4,7 @@ from http import HTTPStatus
 import uvicorn
 import logging
 import time
+from contextlib import asynccontextmanager
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 # This should be one of the first imports to ensure logging is configured.
@@ -28,34 +29,33 @@ logger = logging.getLogger(__name__)
 from batching_scheduler.server.server import BatchingServer
 
 
-app = FastAPI(
-    title="Batching Scheduler Server",
-    version="0.1.0",
-    description="A vLLM-compatible server for batching ML inference requests.",
-)
-
 # Global server instance
 server = BatchingServer(config)
 
 
-@app.on_event("startup")
-async def startup_event():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
     """
-    Event handler for server startup.
-    Initializes the model manager, scheduler, and other components.
+    Lifespan context manager for FastAPI application.
+    Handles startup and shutdown events.
     """
+    # Startup: Initializes the model manager, scheduler, and other components
     await server.startup()
     logger.info("Server startup complete.")
 
+    yield
 
-@app.on_event("shutdown")
-async def shutdown_event():
-    """
-    Event handler for server shutdown.
-    Cleans up resources and ensures graceful termination.
-    """
+    # Shutdown: Cleans up resources and ensures graceful termination
     await server.shutdown()
     logger.info("Server shutdown complete.")
+
+
+app = FastAPI(
+    title="Batching Scheduler Server",
+    version="0.1.0",
+    description="A vLLM-compatible server for batching ML inference requests.",
+    lifespan=lifespan,
+)
 
 
 @app.get("/health", status_code=HTTPStatus.OK)
