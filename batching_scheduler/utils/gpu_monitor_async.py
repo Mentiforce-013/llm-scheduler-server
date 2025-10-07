@@ -17,6 +17,13 @@ import torch
 
 from batching_scheduler.utils import metrics
 
+# Try to import pynvml for GPU utilization monitoring
+try:
+    import pynvml
+    PYNVML_AVAILABLE = True
+except ImportError:
+    PYNVML_AVAILABLE = False
+
 logger = logging.getLogger(__name__)
 
 
@@ -62,6 +69,8 @@ class AsyncGPUMonitor:
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._device_id = 0
+        self._nvml_handle = None
+        self._nvml_initialized = False
 
         # Parse device ID if specified (e.g., "cuda:1" -> device_id=1)
         if ":" in device:
@@ -76,6 +85,17 @@ class AsyncGPUMonitor:
                 f"CUDA device requested ({device}) but CUDA not available. "
                 "GPU monitoring will be disabled."
             )
+        
+        # Initialize pynvml for GPU utilization monitoring (if available)
+        if self.cuda_available and PYNVML_AVAILABLE:
+            try:
+                pynvml.nvmlInit()
+                self._nvml_handle = pynvml.nvmlDeviceGetHandleByIndex(self._device_id)
+                self._nvml_initialized = True
+                logger.info(f"pynvml initialized for GPU utilization monitoring (device {self._device_id})")
+            except Exception as e:
+                logger.warning(f"Failed to initialize pynvml: {e}. GPU utilization will not be monitored.")
+                self._nvml_initialized = False
 
     def start(self):
         """
@@ -132,6 +152,15 @@ class AsyncGPUMonitor:
                 logger.info("GPU monitoring stopped cleanly")
 
         self._thread = None
+        
+        # Shutdown pynvml if it was initialized
+        if self._nvml_initialized:
+            try:
+                pynvml.nvmlShutdown()
+                self._nvml_initialized = False
+                logger.info("pynvml shutdown complete")
+            except Exception as e:
+                logger.warning(f"Error shutting down pynvml: {e}")
 
     def _monitoring_loop(self):
         """
@@ -160,16 +189,33 @@ class AsyncGPUMonitor:
                 reserved = torch.cuda.memory_reserved(self._device_id)
                 peak = torch.cuda.max_memory_allocated(self._device_id)
 
-                # Update Prometheus metrics
+                # Update Prometheus metrics (bytes)
                 # The Prometheus client library is thread-safe, so these
                 # calls are safe from the background thread
                 metrics.GPU_MEMORY_ALLOCATED.set(allocated)
                 metrics.GPU_MEMORY_RESERVED.set(reserved)
                 metrics.GPU_MEMORY_PEAK.set(peak)
+                
+                # Update metrics in MB (for client compatibility)
+                allocated_mb = allocated / (1024 ** 2)
+                reserved_mb = reserved / (1024 ** 2)
+                metrics.GPU_MEMORY_ALLOCATED_MB.set(allocated_mb)
+                metrics.GPU_MEMORY_RESERVED_MB.set(reserved_mb)
+                
+                # Collect GPU utilization if pynvml is available
+                utilization_percent = None
+                if self._nvml_initialized and self._nvml_handle:
+                    try:
+                        util_rates = pynvml.nvmlDeviceGetUtilizationRates(self._nvml_handle)
+                        utilization_percent = util_rates.gpu
+                        metrics.GPU_UTILIZATION_PERCENT.set(utilization_percent)
+                    except Exception as e:
+                        logger.warning(f"Failed to get GPU utilization: {e}")
 
                 logger.debug(
-                    f"GPU stats updated: allocated={allocated/1e6:.1f}MB, "
-                    f"reserved={reserved/1e6:.1f}MB, peak={peak/1e6:.1f}MB"
+                    f"GPU stats updated: allocated={allocated_mb:.1f}MB, "
+                    f"reserved={reserved_mb:.1f}MB, peak={peak/1e6:.1f}MB"
+                    + (f", utilization={utilization_percent}%" if utilization_percent is not None else "")
                 )
 
             except RuntimeError as e:

@@ -74,3 +74,20 @@ GPU_MEMORY_PEAK = Gauge(
     "batching_scheduler_gpu_memory_peak_bytes",
     "Peak GPU memory allocated since last reset."
 )
+
+# GPU Metrics in MB (for client compatibility)
+GPU_MEMORY_ALLOCATED_MB = Gauge(
+    "gpu_memory_allocated_mb",
+    "Current GPU memory allocated in megabytes."
+)
+
+GPU_MEMORY_RESERVED_MB = Gauge(
+    "gpu_memory_reserved_mb",
+    "Current GPU memory reserved in megabytes."
+)
+
+# GPU Utilization (requires pynvml)
+GPU_UTILIZATION_PERCENT = Gauge(
+    "gpu_utilization_percent",
+    "GPU utilization percentage (0-100)."
+)
