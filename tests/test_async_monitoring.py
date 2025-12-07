@@ -370,6 +370,147 @@ class TestMetricsHistoryCollection(unittest.TestCase):
         asyncio.run(run_test())
 
 
+class TestMetricsHistorySemantics(unittest.TestCase):
+    """Tests for semantic structure of metrics history entries."""
+
+    def setUp(self):
+        """Set up mock server and buffer for testing."""
+        self.mock_server = MagicMock()
+        self.mock_server._running = True
+        self.mock_server.batch_completed = asyncio.Event()
+        self.buffer = MetricsHistoryBuffer(maxlen=100)
+
+    def test_history_entry_structure_and_keys(self):
+        """Test that history entries have correct semantic structure and keys."""
+        # Mock data to return from get_throughput_latency_data
+        mock_metrics_data = {
+            "throughput": {
+                "tokens_per_second_input": 120.5,
+                "tokens_per_second_output": 150.3,
+                "requests_in_flight": 3
+            },
+            "latency": {
+                "request": {
+                    "samples": [],
+                    "count": 10,
+                    "sum": 4.5,
+                    "average": 0.45
+                },
+                "ttft": {
+                    "samples": [],
+                    "count": 10,
+                    "sum": 1.2,
+                    "average": 0.12
+                },
+                "tpot": {
+                    "samples": [],
+                    "count": 10,
+                    "sum": 0.1,
+                    "average": 0.01
+                },
+                "batch_processing": {
+                    "samples": [],
+                    "count": 5,
+                    "sum": 2.5,
+                    "average": 0.5
+                }
+            },
+            "percentiles": {
+                "request_latency": {"p50": 0.42, "p95": 0.65, "p99": 0.92},
+                "ttft": {"p50": 0.11, "p95": 0.15, "p99": 0.18},
+                "tpot": {"p50": 0.009, "p95": 0.012, "p99": 0.015}
+            },
+            "metadata": {
+                "queue_length": 2,
+                "batch_size_avg": 0.0
+            }
+        }
+
+        async def run_test():
+            # Patch get_throughput_latency_data to return our controlled data
+            with patch('batching_scheduler.utils.metrics_exporter.get_throughput_latency_data',
+                      return_value=mock_metrics_data):
+                # Start collection task
+                collection_task = asyncio.create_task(
+                    collect_metrics_history(self.mock_server, self.buffer, interval=10.0)
+                )
+
+                # Wait a bit for task to start
+                await asyncio.sleep(0.1)
+
+                # Trigger collection via batch completion event
+                self.mock_server.batch_completed.set()
+                self.mock_server.batch_completed.clear()
+
+                # Wait for collection to complete
+                await asyncio.sleep(0.1)
+
+                # Stop collection
+                self.mock_server._running = False
+                collection_task.cancel()
+
+                try:
+                    await collection_task
+                except asyncio.CancelledError:
+                    pass
+
+                # Verify we collected at least one entry
+                self.assertGreater(self.buffer.size(), 0)
+
+                # Get the last entry (most recent)
+                history = self.buffer.get_history()
+                entry = history[-1]
+
+                # Assert top-level keys
+                self.assertIn("timestamp", entry)
+                self.assertIn("throughput", entry)
+                self.assertIn("latency", entry)
+                self.assertIn("percentiles", entry)
+                self.assertIn("metadata", entry)
+                self.assertIn("collection_trigger", entry)
+
+                # Assert throughput structure and values
+                self.assertIn("tokens_per_second_input", entry["throughput"])
+                self.assertIn("tokens_per_second_output", entry["throughput"])
+                self.assertIn("requests_in_flight", entry["throughput"])
+                self.assertEqual(entry["throughput"]["tokens_per_second_output"], 150.3)
+
+                # Assert latency structure and values
+                self.assertIn("request", entry["latency"])
+                self.assertIn("ttft", entry["latency"])
+                self.assertIn("tpot", entry["latency"])
+                self.assertIn("batch_processing", entry["latency"])
+
+                # Check request latency specifically
+                self.assertIn("count", entry["latency"]["request"])
+                self.assertIn("sum", entry["latency"]["request"])
+                self.assertIn("average", entry["latency"]["request"])
+                self.assertEqual(entry["latency"]["request"]["count"], 10)
+                self.assertAlmostEqual(entry["latency"]["request"]["average"], 0.45, places=2)
+
+                # Assert metadata structure
+                self.assertIn("queue_length", entry["metadata"])
+                self.assertIn("batch_size_avg", entry["metadata"])
+                self.assertEqual(entry["metadata"]["queue_length"], 2)
+                # Note: batch_size_avg presence is checked, but value is not asserted
+
+                # Assert collection trigger
+                self.assertIn(entry["collection_trigger"], ["batch_completion", "timeout"])
+                # Since we explicitly triggered via event, it should be "batch_completion"
+                self.assertEqual(entry["collection_trigger"], "batch_completion")
+
+                # Assert timestamp is valid
+                self.assertIsInstance(entry["timestamp"], float)
+                self.assertGreater(entry["timestamp"], 0)
+
+                # Light check on percentiles structure
+                self.assertIn("request_latency", entry["percentiles"])
+                for k in ["p50", "p95", "p99"]:
+                    self.assertIn(k, entry["percentiles"]["request_latency"])
+
+        asyncio.run(run_test())
+
+
 if __name__ == "__main__":
     unittest.main()
 
