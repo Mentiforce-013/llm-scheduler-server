@@ -5,6 +5,7 @@ from unittest.mock import Mock
 from batching_scheduler.schedulers.naive import NaiveScheduler
 from batching_scheduler.server.request import Request
 from batching_scheduler.utils.config import ServerConfig
+from batching_scheduler.utils import metrics
 
 
 class TestNaiveScheduler(unittest.TestCase):
@@ -76,6 +77,92 @@ class TestNaiveScheduler(unittest.TestCase):
         batch, batch_size = self.scheduler.get_batch()
         self.assertEqual(batch_size, 0)
         self.assertEqual(len(self.scheduler.queue), 1)
+
+    def _get_histogram_count(self, histogram):
+        """Get count value from histogram by parsing collect() output."""
+        samples = list(histogram.collect())
+        if not samples:
+            return 0.0
+        for sample in samples[0].samples:
+            if "_count" in sample.name:
+                return sample.value
+        return 0.0
+
+    def test_queue_length_metric_matches_internal_queue(self):
+        """
+        Test that SCHEDULER_QUEUE_LENGTH metric matches the scheduler's internal queue.
+        
+        Metrics are updated in BatchingServer; here we simulate that behavior
+        by setting SCHEDULER_QUEUE_LENGTH based on the scheduler's queue.
+        """
+        # Reset gauge to known state
+        metrics.SCHEDULER_QUEUE_LENGTH.set(0)
+        
+        # Assert initial state
+        self.assertEqual(len(self.scheduler.queue), 0)
+        self.assertEqual(metrics.SCHEDULER_QUEUE_LENGTH._value.get(), 0)
+        
+        # Add requests and verify metric matches queue length
+        for i in range(3):
+            request = Request({"prompt": f"test {i}"})
+            self.scheduler.add_request(request)
+            # Simulate server behavior: update metric based on scheduler state
+            metrics.SCHEDULER_QUEUE_LENGTH.set(len(self.scheduler.queue))
+            self.assertEqual(
+                len(self.scheduler.queue),
+                metrics.SCHEDULER_QUEUE_LENGTH._value.get()
+            )
+        
+        # Drain the queue via get_batch() until empty
+        # With 3 requests and max_batch_size=4, we need to wait for timeout
+        time.sleep(0.15)
+        batch, batch_size = self.scheduler.get_batch()
+        self.assertEqual(batch_size, 3)
+        # Simulate server behavior: update metric after batch is retrieved
+        metrics.SCHEDULER_QUEUE_LENGTH.set(len(self.scheduler.queue))
+        self.assertEqual(len(self.scheduler.queue), 0)
+        self.assertEqual(metrics.SCHEDULER_QUEUE_LENGTH._value.get(), 0)
+
+    def test_batch_size_histogram_observes_actual_batch_sizes(self):
+        """
+        Test that BATCH_SIZE histogram records actual batch sizes from NaiveScheduler.
+        
+        BatchingServer normally calls BATCH_SIZE.observe(batch_size);
+        here we simulate that and check the histogram semantics.
+        """
+        # Record initial histogram state
+        initial_count = self._get_histogram_count(metrics.BATCH_SIZE)
+        initial_sum = metrics.BATCH_SIZE._sum.get()
+        
+        # Create 5 requests and add them
+        requests = [Request({"prompt": f"test {i}"}) for i in range(5)]
+        for req in requests:
+            self.scheduler.add_request(req)
+        
+        # Call get_batch() first time - should return batch of size 4
+        batch1, batch_size1 = self.scheduler.get_batch()
+        self.assertEqual(batch_size1, 4)
+        self.assertEqual(len(batch1), 4)
+        
+        # Wait for timeout so the remaining request can be batched
+        time.sleep(0.15)
+        
+        # Call get_batch() second time - should return batch of size 1
+        batch2, batch_size2 = self.scheduler.get_batch()
+        self.assertEqual(batch_size2, 1)
+        self.assertEqual(len(batch2), 1)
+        
+        # Simulate what the server does for BATCH_SIZE
+        metrics.BATCH_SIZE.observe(batch_size1)
+        metrics.BATCH_SIZE.observe(batch_size2)
+        
+        # Read final histogram state
+        final_count = self._get_histogram_count(metrics.BATCH_SIZE)
+        final_sum = metrics.BATCH_SIZE._sum.get()
+        
+        # Assert deltas
+        self.assertEqual(final_count, initial_count + 2)
+        self.assertEqual(final_sum, initial_sum + 5)  # 4 + 1
 
 
 if __name__ == "__main__":
