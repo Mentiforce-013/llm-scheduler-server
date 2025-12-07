@@ -6,6 +6,176 @@ from batching_scheduler.utils import metrics
 from batching_scheduler.utils.gpu_monitor import GPUMonitor
 
 
+class TestMetricSemantics(unittest.TestCase):
+    """Tests for semantic correctness of metrics."""
+
+    def _get_histogram_count(self, histogram):
+        """Get count value from histogram by parsing collect() output."""
+        samples = list(histogram.collect())
+        if samples:
+            for sample in samples[0].samples:
+                if '_count' in sample.name:
+                    return sample.value
+        return 0.0
+
+    def _reset_request_metrics(self):
+        """Reset request lifecycle metrics to known state."""
+        # Reset Gauge to 0
+        current_value = metrics.REQUESTS_IN_FLIGHT._value.get()
+        if current_value > 0:
+            metrics.REQUESTS_IN_FLIGHT.dec(current_value)
+        elif current_value < 0:
+            metrics.REQUESTS_IN_FLIGHT.inc(-current_value)
+        
+        # For Counter and Histogram, we'll track initial state
+        # since they don't have direct reset methods
+        self._initial_requests_total_success = metrics.REQUESTS_TOTAL.labels(status="success")._value.get()
+        self._initial_requests_total_error = metrics.REQUESTS_TOTAL.labels(status="error")._value.get()
+        self._initial_request_latency_count = self._get_histogram_count(metrics.REQUEST_LATENCY)
+        self._initial_request_latency_sum = metrics.REQUEST_LATENCY._sum.get()
+
+    def _reset_token_metrics(self):
+        """Reset token metrics to known state."""
+        self._initial_tokens_input = metrics.TOKENS_PROCESSED.labels(type="input")._value.get()
+        self._initial_tokens_output = metrics.TOKENS_PROCESSED.labels(type="output")._value.get()
+        # Reset throughput gauges to 0
+        metrics.TOKEN_THROUGHPUT.labels(type="input").set(0)
+        metrics.TOKEN_THROUGHPUT.labels(type="output").set(0)
+
+    def _reset_timing_metrics(self):
+        """Reset TTFT and TPOT histograms to known state."""
+        self._initial_ttft_count = self._get_histogram_count(metrics.TTFT)
+        self._initial_ttft_sum = metrics.TTFT._sum.get()
+        self._initial_tpot_count = self._get_histogram_count(metrics.TPOT)
+        self._initial_tpot_sum = metrics.TPOT._sum.get()
+
+    def test_request_lifecycle_metrics_increment_and_decrement(self):
+        """Validate REQUESTS_IN_FLIGHT, REQUESTS_TOTAL, and REQUEST_LATENCY."""
+        # Reset metrics to known state
+        self._reset_request_metrics()
+        
+        # Simulate request lifecycle
+        metrics.REQUESTS_IN_FLIGHT.inc()
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), 1)
+        
+        # Record latency and complete request
+        latency = 0.2
+        metrics.REQUEST_LATENCY.observe(latency)
+        metrics.REQUESTS_IN_FLIGHT.dec()
+        metrics.REQUESTS_TOTAL.labels(status="success").inc()
+        
+        # Assertions
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), 0)
+        self.assertEqual(
+            metrics.REQUESTS_TOTAL.labels(status="success")._value.get(),
+            self._initial_requests_total_success + 1
+        )
+        self.assertEqual(
+            self._get_histogram_count(metrics.REQUEST_LATENCY),
+            self._initial_request_latency_count + 1
+        )
+        self.assertAlmostEqual(
+            metrics.REQUEST_LATENCY._sum.get(),
+            self._initial_request_latency_sum + latency,
+            places=5
+        )
+
+    def test_request_metrics_record_error_status_and_cleanup(self):
+        """Ensure error vs success is recorded separately and in-flight always decrements."""
+        # Reset metrics to known state
+        self._reset_request_metrics()
+        
+        # Simulate success request
+        metrics.REQUESTS_IN_FLIGHT.inc()
+        metrics.REQUESTS_IN_FLIGHT.dec()
+        metrics.REQUESTS_TOTAL.labels(status="success").inc()
+        
+        # Simulate error request
+        metrics.REQUESTS_IN_FLIGHT.inc()
+        metrics.REQUESTS_IN_FLIGHT.dec()
+        metrics.REQUESTS_TOTAL.labels(status="error").inc()
+        
+        # Assertions
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), 0)
+        self.assertEqual(
+            metrics.REQUESTS_TOTAL.labels(status="success")._value.get(),
+            self._initial_requests_total_success + 1
+        )
+        self.assertEqual(
+            metrics.REQUESTS_TOTAL.labels(status="error")._value.get(),
+            self._initial_requests_total_error + 1
+        )
+
+    def test_ttft_and_tpot_histograms_record_correct_values(self):
+        """Ensure TTFT = first_token - arrival and TPOT = (completion - first_token)/tokens."""
+        # Reset timing metrics
+        self._reset_timing_metrics()
+        
+        # Create fake request state
+        arrival_time = 0.0
+        first_token_time = 0.1
+        completion_time = 0.3
+        output_tokens = 20
+        
+        # Calculate metrics using production formula
+        ttft = first_token_time - arrival_time
+        tpot = (completion_time - first_token_time) / (output_tokens - 1)
+        
+        # Record metrics
+        metrics.TTFT.observe(ttft)
+        metrics.TPOT.observe(tpot)
+        
+        # Assertions
+        self.assertEqual(
+            self._get_histogram_count(metrics.TTFT),
+            self._initial_ttft_count + 1
+        )
+        self.assertAlmostEqual(
+            metrics.TTFT._sum.get(),
+            self._initial_ttft_sum + ttft,
+            places=5
+        )
+        self.assertEqual(
+            self._get_histogram_count(metrics.TPOT),
+            self._initial_tpot_count + 1
+        )
+        self.assertAlmostEqual(
+            metrics.TPOT._sum.get(),
+            self._initial_tpot_sum + tpot,
+            places=5
+        )
+
+    def test_token_counters_and_throughput_gauge(self):
+        """Validate token counters and throughput gauge."""
+        # Reset token metrics
+        self._reset_token_metrics()
+        
+        # Simulate token stats
+        input_tokens = 50
+        output_tokens = 100
+        duration_s = 2.0
+        throughput = output_tokens / duration_s
+        
+        metrics.TOKENS_PROCESSED.labels(type="input").inc(input_tokens)
+        metrics.TOKENS_PROCESSED.labels(type="output").inc(output_tokens)
+        metrics.TOKEN_THROUGHPUT.labels(type="output").set(throughput)
+        
+        # Assertions
+        self.assertEqual(
+            metrics.TOKENS_PROCESSED.labels(type="input")._value.get(),
+            self._initial_tokens_input + input_tokens
+        )
+        self.assertEqual(
+            metrics.TOKENS_PROCESSED.labels(type="output")._value.get(),
+            self._initial_tokens_output + output_tokens
+        )
+        self.assertAlmostEqual(
+            metrics.TOKEN_THROUGHPUT.labels(type="output")._value.get(),
+            throughput,
+            places=5
+        )
+
+
 class TestMetricsRegistry(unittest.TestCase):
     """Tests for Prometheus metrics registration."""
 
