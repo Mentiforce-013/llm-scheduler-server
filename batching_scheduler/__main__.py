@@ -1,7 +1,7 @@
 """
 Entry point for the batching scheduler server.
 
-This module allows the server to be run directly using `python -m batching_scheduler.server`.
+This module allows the server to be run directly using `python -m batching_scheduler`.
 """
 
 from batching_scheduler.server.main import start_server

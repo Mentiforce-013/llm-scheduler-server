@@ -1,4 +1,9 @@
-# tests/test_vllm_server_telemetry.py
+"""Telemetry-focused tests for the VLLMServer implementation.
+
+These tests assert invariants that vLLM-backed servers emit TTFT promptly,
+keep GPU monitoring from slowing inference, and expose Prometheus-compatible
+metrics. All tests are skipped when vLLM is unavailable.
+"""
 
 import pytest
 import asyncio
@@ -23,7 +28,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.mark.asyncio
 async def test_ttft_measurement_accuracy():
-    """Verify TTFT measurement overhead < 5ms"""
+    """TTFT capture should record a positive value within reasonable bounds."""
     from batching_scheduler.server.vllm_server import VLLMServer
 
     config = ServerConfig(scheduler="vllm", model_name="facebook/opt-125m")
@@ -46,7 +51,7 @@ async def test_ttft_measurement_accuracy():
 
 @pytest.mark.asyncio
 async def test_gpu_monitoring_non_blocking():
-    """Verify GPU monitoring doesn't block inference path"""
+    """GPU monitoring thread must not materially slow concurrent inference."""
     from batching_scheduler.server.vllm_server import VLLMServer
 
     config = ServerConfig(scheduler="vllm", gpu_monitoring_interval=0.1)
@@ -75,7 +80,7 @@ async def test_gpu_monitoring_non_blocking():
 
 @pytest.mark.asyncio
 async def test_metrics_prometheus_format():
-    """Verify metrics endpoint returns valid Prometheus format"""
+    """Placeholder: /metrics should emit parseable Prometheus text exposition."""
     # This would be an integration test hitting /metrics endpoint
     # and validating format with prometheus_client parser
     pass

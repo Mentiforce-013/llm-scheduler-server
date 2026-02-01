@@ -25,7 +25,7 @@ class TestNaiveScheduler(unittest.TestCase):
         self.scheduler = NaiveScheduler()
 
     def test_add_request(self):
-        """Test that requests are added to the queue."""
+        """Adding a request increases queue length and preserves object identity."""
         self.assertEqual(len(self.scheduler.queue), 0)
         request = Request({"prompt": "test"})
         self.scheduler.add_request(request)
@@ -33,7 +33,7 @@ class TestNaiveScheduler(unittest.TestCase):
         self.assertIs(self.scheduler.queue[0], request)
 
     def test_get_batch_by_size(self):
-        """Test that a batch is returned when max_batch_size is reached."""
+        """When queue hits max_batch_size, get_batch returns that batch and drains queue."""
         requests = [Request({"prompt": f"test {i}"}) for i in range(4)]
         for req in requests:
             self.scheduler.add_request(req)
@@ -47,7 +47,7 @@ class TestNaiveScheduler(unittest.TestCase):
         self.assertEqual(batch, requests)
 
     def test_get_batch_by_timeout(self):
-        """Test that a batch is returned when batch_timeout is exceeded."""
+        """After timeout with underfilled queue, get_batch returns queued items anyway."""
         requests = [Request({"prompt": f"test {i}"}) for i in range(3)]
         for req in requests:
             self.scheduler.add_request(req)
@@ -66,13 +66,13 @@ class TestNaiveScheduler(unittest.TestCase):
         self.assertEqual(batch, requests)
 
     def test_get_batch_empty_queue(self):
-        """Test that an empty list is returned for an empty queue."""
+        """Empty queue yields empty batch and zero batch_size."""
         batch, batch_size = self.scheduler.get_batch()
         self.assertEqual(batch_size, 0)
         self.assertEqual(len(batch), 0)
 
     def test_batch_not_ready(self):
-        """Test that no batch is returned if conditions are not met."""
+        """Without size or timeout triggers, get_batch leaves queue intact and returns nothing."""
         self.scheduler.add_request(Request({"prompt": "test"}))
         batch, batch_size = self.scheduler.get_batch()
         self.assertEqual(batch_size, 0)

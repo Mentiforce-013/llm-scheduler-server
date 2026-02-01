@@ -64,7 +64,7 @@ The server supports three deployment modes:
 
 **1. Custom BatchingServer (Default)**
 ```bash
-python -m batching_scheduler.server \
+python -m batching_scheduler \
   --scheduler naive \
   --model-name microsoft/DialoGPT-medium \
   --max-batch-size 32 \
@@ -73,7 +73,7 @@ python -m batching_scheduler.server \
 
 **2. Embedded vLLM**
 ```bash
-python -m batching_scheduler.server \
+python -m batching_scheduler \
   --scheduler vllm \
   --vllm-mode embed \
   --model-name microsoft/DialoGPT-medium
@@ -87,7 +87,7 @@ python -m vllm.entrypoints.openai.api_server \
   --port 8001
 
 # Start proxy server
-python -m batching_scheduler.server \
+python -m batching_scheduler \
   --scheduler vllm \
   --vllm-mode proxy \
   --vllm-base-url http://localhost:8001
@@ -95,7 +95,7 @@ python -m batching_scheduler.server \
 
 **4. vLLM Spawn Mode (Auto-start vLLM)**
 ```bash
-python -m batching_scheduler.server \
+python -m batching_scheduler \
   --scheduler vllm \
   --vllm-mode spawn \
   --model-name microsoft/DialoGPT-medium \

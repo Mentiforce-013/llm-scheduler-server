@@ -1,0 +1,23 @@
+{
+  "include": [
+    "batching_scheduler",
+    "tests"
+  ],
+  "exclude": [
+    "**/__pycache__",
+    "**/.pytest_cache",
+    "**/.venv",
+    "build",
+    "dist",
+    "cursor_artifacts",
+    "cursor_references"
+  ],
+  "venvPath": ".",
+  "venv": ".venv",
+  "extraPaths": [
+    "."
+  ],
+  "pythonVersion": "3.10",
+  "typeCheckingMode": "basic"
+}
+

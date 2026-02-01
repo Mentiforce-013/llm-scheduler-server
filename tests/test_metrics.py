@@ -1,6 +1,5 @@
 import unittest
 from unittest.mock import MagicMock, patch
-import torch
 
 from batching_scheduler.utils import metrics
 from batching_scheduler.utils.gpu_monitor import GPUMonitor
@@ -50,7 +49,7 @@ class TestMetricSemantics(unittest.TestCase):
         self._initial_tpot_sum = metrics.TPOT._sum.get()
 
     def test_request_lifecycle_metrics_increment_and_decrement(self):
-        """Validate REQUESTS_IN_FLIGHT, REQUESTS_TOTAL, and REQUEST_LATENCY."""
+        """Request lifecycle leaves in-flight at zero and bumps success/latency once."""
         # Reset metrics to known state
         self._reset_request_metrics()
         
@@ -81,7 +80,7 @@ class TestMetricSemantics(unittest.TestCase):
         )
 
     def test_request_metrics_record_error_status_and_cleanup(self):
-        """Ensure error vs success is recorded separately and in-flight always decrements."""
+        """Success/error counters diverge while in-flight gauge always returns to zero."""
         # Reset metrics to known state
         self._reset_request_metrics()
         
@@ -107,7 +106,7 @@ class TestMetricSemantics(unittest.TestCase):
         )
 
     def test_ttft_and_tpot_histograms_record_correct_values(self):
-        """Ensure TTFT = first_token - arrival and TPOT = (completion - first_token)/tokens."""
+        """Histogram sums/counts reflect TTFT/TPOT computed from deterministic timeline."""
         # Reset timing metrics
         self._reset_timing_metrics()
         
@@ -146,7 +145,7 @@ class TestMetricSemantics(unittest.TestCase):
         )
 
     def test_token_counters_and_throughput_gauge(self):
-        """Validate token counters and throughput gauge."""
+        """Token counters accumulate deltas and throughput gauge reflects rate calculation."""
         # Reset token metrics
         self._reset_token_metrics()
         
@@ -212,14 +211,14 @@ class TestGPUMonitor(unittest.TestCase):
     """Tests for GPU monitoring utilities."""
 
     def test_gpu_monitor_cpu_mode(self):
-        """Test GPU monitor gracefully handles CPU-only mode."""
+        """CPU-only mode should mark CUDA unavailable and return no stats."""
         with patch('torch.cuda.is_available', return_value=False):
             monitor = GPUMonitor(device="cuda")
             self.assertFalse(monitor.cuda_available)
             self.assertIsNone(monitor.get_memory_stats())
 
     def test_gpu_monitor_cuda_mode(self):
-        """Test GPU monitor in CUDA mode."""
+        """CUDA mode should surface torch memory stats for the selected device."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.memory_allocated', return_value=1000), \
              patch('torch.cuda.memory_reserved', return_value=2000), \
@@ -235,14 +234,14 @@ class TestGPUMonitor(unittest.TestCase):
             self.assertEqual(stats["peak"], 1500)
 
     def test_gpu_monitor_memory_summary(self):
-        """Test GPU memory summary formatting."""
+        """Memory summary should mention CPU mode when CUDA is unavailable."""
         with patch('torch.cuda.is_available', return_value=False):
             monitor = GPUMonitor(device="cuda")
             summary = monitor.get_memory_summary()
             self.assertIn("CPU mode", summary)
 
     def test_gpu_monitor_reset_peak_stats(self):
-        """Test resetting peak memory statistics."""
+        """reset_peak_stats should delegate to torch reset helper exactly once."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.reset_peak_memory_stats') as mock_reset:
             
@@ -251,7 +250,7 @@ class TestGPUMonitor(unittest.TestCase):
             mock_reset.assert_called_once()
 
     def test_gpu_monitor_device_parsing(self):
-        """Test GPU monitor parses device ID correctly."""
+        """Device string parsing should forward correct device id to torch calls."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.memory_allocated') as mock_alloc, \
              patch('torch.cuda.memory_reserved') as mock_reserved, \
@@ -274,21 +273,21 @@ class TestMetricsIntegration(unittest.TestCase):
     """Integration tests for metrics collection."""
 
     def test_ttft_metric_observation(self):
-        """Test TTFT metric can be observed."""
+        """Observing TTFT histogram should succeed (metric registered and writable)."""
         # This should not raise an error
         metrics.TTFT.observe(0.1)
 
     def test_tpot_metric_observation(self):
-        """Test TPOT metric can be observed."""
+        """Observing TPOT histogram should succeed (metric registered and writable)."""
         metrics.TPOT.observe(0.01)
 
     def test_token_counter_increment(self):
-        """Test token counters can be incremented."""
+        """Token counters accept increments for both input and output token types."""
         metrics.TOKENS_PROCESSED.labels(type="input").inc(100)
         metrics.TOKENS_PROCESSED.labels(type="output").inc(50)
 
     def test_token_throughput_gauge(self):
-        """Test token throughput gauge can be set."""
+        """Throughput gauge accepts direct set calls per token type."""
         metrics.TOKEN_THROUGHPUT.labels(type="input").set(1000.5)
         metrics.TOKEN_THROUGHPUT.labels(type="output").set(500.2)
 

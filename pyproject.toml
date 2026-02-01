@@ -29,6 +29,15 @@ dependencies = [
     "httpx",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "pytest-asyncio",
+    "pytest-mock",
+    "pytest-httpx"
+]
+
+
 [project.urls]
 "Homepage" = "https://github.com/your-username/batching-scheduler"
 "Bug Tracker" = "https://github.com/your-username/batching-scheduler/issues"

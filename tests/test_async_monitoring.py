@@ -1,10 +1,12 @@
-"""
-Tests for asynchronous GPU monitoring and metrics history collection.
+"""Tests for asynchronous GPU monitoring and metrics history collection.
 
-Tests cover:
-- AsyncGPUMonitor thread-based GPU memory monitoring
-- MetricsHistoryBuffer circular buffer and thread safety
-- Event-driven metrics history collection
+Tests cover the invariants that:
+- AsyncGPUMonitor respects CUDA availability, reports torch memory values, and
+  its background thread can be started/stopped safely.
+- MetricsHistoryBuffer behaves as a FIFO circular buffer with timestamped,
+  window-filterable history.
+- Event-driven metrics history collection emits entries on batch-completion
+  events or timeout and records the trigger source.
 """
 
 import unittest
@@ -20,7 +22,7 @@ class TestAsyncGPUMonitor(unittest.TestCase):
     """Tests for AsyncGPUMonitor background thread monitoring."""
 
     def test_cpu_mode_no_monitoring(self):
-        """Test that monitor gracefully handles CPU-only systems."""
+        """Monitor stays idle on CPU-only hosts and start/stop remain no-ops."""
         with patch('torch.cuda.is_available', return_value=False):
             monitor = AsyncGPUMonitor(device="cuda", interval=0.1)
 
@@ -35,7 +37,7 @@ class TestAsyncGPUMonitor(unittest.TestCase):
             monitor.stop()
 
     def test_cuda_mode_monitoring(self):
-        """Test GPU monitoring in CUDA mode."""
+        """On CUDA hosts, monitor reports current torch memory stats for device."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.memory_allocated', return_value=1000000), \
              patch('torch.cuda.memory_reserved', return_value=2000000), \
@@ -52,7 +54,7 @@ class TestAsyncGPUMonitor(unittest.TestCase):
             self.assertEqual(stats["peak"], 1500000)
 
     def test_device_id_parsing(self):
-        """Test parsing of device IDs from device string."""
+        """Device strings like 'cuda' and 'cuda:N' resolve to expected device ids."""
         with patch('torch.cuda.is_available', return_value=True):
             # Default device (cuda or cuda:0)
             monitor1 = AsyncGPUMonitor(device="cuda")
@@ -66,7 +68,7 @@ class TestAsyncGPUMonitor(unittest.TestCase):
             self.assertEqual(monitor3._device_id, 3)
 
     def test_background_thread_lifecycle(self):
-        """Test that monitoring thread starts and stops properly."""
+        """start() spawns the collector thread and stop() shuts it down promptly."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.memory_allocated', return_value=1000), \
              patch('torch.cuda.memory_reserved', return_value=2000), \
@@ -92,7 +94,7 @@ class TestAsyncGPUMonitor(unittest.TestCase):
             self.assertFalse(monitor.is_running())
 
     def test_idempotent_start_stop(self):
-        """Test that calling start/stop multiple times is safe."""
+        """Repeated start/stop calls do not spawn duplicate threads or raise."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.memory_allocated', return_value=1000), \
              patch('torch.cuda.memory_reserved', return_value=2000), \
@@ -111,7 +113,7 @@ class TestAsyncGPUMonitor(unittest.TestCase):
             self.assertFalse(monitor.is_running())
 
     def test_metrics_update(self):
-        """Test that monitor updates Prometheus metrics."""
+        """Background loop updates Prometheus GPU gauges at least once while running."""
         with patch('torch.cuda.is_available', return_value=True), \
              patch('torch.cuda.memory_allocated', return_value=1000000), \
              patch('torch.cuda.memory_reserved', return_value=2000000), \
@@ -136,14 +138,14 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
     """Tests for MetricsHistoryBuffer circular buffer."""
 
     def test_buffer_initialization(self):
-        """Test buffer creates with correct size."""
+        """New buffer starts empty with no oldest/newest timestamps."""
         buffer = MetricsHistoryBuffer(maxlen=100)
         self.assertEqual(buffer.size(), 0)
         self.assertIsNone(buffer.get_oldest_timestamp())
         self.assertIsNone(buffer.get_newest_timestamp())
 
     def test_add_data_points(self):
-        """Test adding data points to buffer."""
+        """Each added point increases logical size up to capacity."""
         buffer = MetricsHistoryBuffer(maxlen=10)
 
         buffer.add_data_point({"metric": "value1"})
@@ -153,7 +155,7 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
         self.assertEqual(buffer.size(), 2)
 
     def test_automatic_timestamping(self):
-        """Test that data points are automatically timestamped."""
+        """add_data_point stamps entries with a timestamp bounded by call time."""
         buffer = MetricsHistoryBuffer(maxlen=10)
 
         before_time = time.time()
@@ -173,7 +175,7 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
         self.assertLessEqual(point["timestamp"], after_time)
 
     def test_circular_eviction(self):
-        """Test that buffer evicts oldest data when full."""
+        """When capacity is exceeded, the oldest entries are evicted FIFO."""
         buffer = MetricsHistoryBuffer(maxlen=3)
 
         for i in range(5):
@@ -192,7 +194,7 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
         self.assertEqual(history[2]["value"], 4)
 
     def test_time_window_filtering(self):
-        """Test filtering history by time window."""
+        """Windowed history only returns entries newer than window_seconds cutoff."""
         buffer = MetricsHistoryBuffer(maxlen=100)
 
         # Add points over 3 seconds
@@ -213,7 +215,7 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
             self.assertGreaterEqual(point["timestamp"], cutoff)
 
     def test_get_all_history(self):
-        """Test retrieving all history without window."""
+        """Without a window, get_history returns all entries in arrival order."""
         buffer = MetricsHistoryBuffer(maxlen=10)
 
         for i in range(5):
@@ -227,7 +229,7 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
             self.assertEqual(point["value"], i)
 
     def test_oldest_newest_timestamps(self):
-        """Test getting oldest and newest timestamps."""
+        """Oldest/newest timestamps stay ordered and None when buffer is empty."""
         buffer = MetricsHistoryBuffer(maxlen=10)
 
         # Empty buffer
@@ -249,7 +251,7 @@ class TestMetricsHistoryBuffer(unittest.TestCase):
         self.assertLessEqual(oldest, newest)  # Changed to lessEqual to handle edge case
 
     def test_clear_buffer(self):
-        """Test clearing the buffer."""
+        """clear() drops all entries and resets timestamp introspection."""
         buffer = MetricsHistoryBuffer(maxlen=10)
 
         for i in range(5):
@@ -268,13 +270,13 @@ class TestMetricsHistoryCollection(unittest.TestCase):
     """Tests for event-driven metrics history collection."""
 
     def setUp(self):
-        """Set up mock server for testing."""
+        """Provision a running mock server and buffer for collection tests."""
         self.mock_server = MagicMock()
         self.mock_server._running = True
         self.buffer = MetricsHistoryBuffer(maxlen=100)
 
     def test_event_driven_collection(self):
-        """Test that collection is triggered by batch completion events."""
+        """Batch completion events should trigger collection and append history."""
         async def run_test():
             # Create event
             self.mock_server.batch_completed = asyncio.Event()
@@ -309,7 +311,7 @@ class TestMetricsHistoryCollection(unittest.TestCase):
         asyncio.run(run_test())
 
     def test_timeout_fallback(self):
-        """Test that collection happens on timeout if no events."""
+        """When no events arrive, interval timeout still emits history entries."""
         async def run_test():
             # Create event but don't trigger it
             self.mock_server.batch_completed = asyncio.Event()
@@ -337,7 +339,7 @@ class TestMetricsHistoryCollection(unittest.TestCase):
         asyncio.run(run_test())
 
     def test_collection_trigger_metadata(self):
-        """Test that collection records trigger type in metadata."""
+        """Collected entries include 'collection_trigger' reflecting event vs timeout."""
         async def run_test():
             self.mock_server.batch_completed = asyncio.Event()
 
@@ -381,7 +383,7 @@ class TestMetricsHistorySemantics(unittest.TestCase):
         self.buffer = MetricsHistoryBuffer(maxlen=100)
 
     def test_history_entry_structure_and_keys(self):
-        """Test that history entries have correct semantic structure and keys."""
+        """Collected entries mirror exporter schema and preserve semantic keys/values."""
         # Mock data to return from get_throughput_latency_data
         mock_metrics_data = {
             "throughput": {

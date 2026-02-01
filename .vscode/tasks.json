@@ -27,7 +27,7 @@
         {
             "label": "Start FastAPI Server",
             "type": "shell",
-            "command": "python -m batching_scheduler.server.main --device cpu",
+            "command": "python -m batching_scheduler --device cpu",
             "isBackground": true,
             "problemMatcher": [],
             "presentation": {

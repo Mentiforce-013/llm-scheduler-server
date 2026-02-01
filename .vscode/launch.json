@@ -5,7 +5,7 @@
             "name": "Python: FastAPI Server",
             "type": "debugpy",
             "request": "launch",
-            "module": "batching_scheduler.server.main",
+            "module": "batching_scheduler",
             "args": [
                 "--host",
                 "127.0.0.1",
