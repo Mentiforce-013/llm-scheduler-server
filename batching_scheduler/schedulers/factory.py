@@ -2,10 +2,12 @@ from typing import Type
 
 from batching_scheduler.schedulers.base import BaseScheduler
 from batching_scheduler.schedulers.naive import NaiveScheduler
+from batching_scheduler.schedulers.dynamic import DynamicScheduler
 
 # A mapping of scheduler names to their corresponding classes
 _SCHEDULER_REGISTRY = {
     "naive": NaiveScheduler,
+    "dynamic": DynamicScheduler,
     # Future schedulers can be added here
     # "priority": PriorityScheduler,
 }

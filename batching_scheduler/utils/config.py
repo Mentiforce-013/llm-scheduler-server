@@ -24,6 +24,15 @@ class ServerConfig(BaseSettings):
     scheduler: str = "naive"
     max_batch_size: int = 32
     batch_timeout: float = 0.1  # seconds
+    dynamic_bs_min: int = 1
+    dynamic_bs_max: Optional[int] = None
+    dynamic_q1: int = 2
+    dynamic_timeout_min_ms: float = 2.0
+    dynamic_timeout_max_ms: float = 30.0
+    dynamic_max_wait_ms: float = 150.0
+    dynamic_bs_mid: Optional[int] = None
+    dynamic_q2: Optional[int] = None
+    dynamic_timeout_mid_ms: Optional[float] = None
 
     # Model configuration
     model_name: str = "microsoft/DialoGPT-medium"
@@ -69,6 +78,15 @@ def parse_args() -> ServerConfig:
     parser.add_argument("--scheduler", type=str, help="Scheduler type (e.g., 'naive')")
     parser.add_argument("--max-batch-size", type=int, help="Maximum batch size")
     parser.add_argument("--batch-timeout", type=float, help="Batch timeout in seconds")
+    parser.add_argument("--dynamic-bs-min", type=int, help="Dynamic scheduler minimum batch size")
+    parser.add_argument("--dynamic-bs-max", type=int, help="Dynamic scheduler maximum batch size")
+    parser.add_argument("--dynamic-q1", type=int, help="Dynamic scheduler queue threshold 1")
+    parser.add_argument("--dynamic-timeout-min-ms", type=float, help="Dynamic scheduler minimum timeout (ms)")
+    parser.add_argument("--dynamic-timeout-max-ms", type=float, help="Dynamic scheduler maximum timeout (ms)")
+    parser.add_argument("--dynamic-max-wait-ms", type=float, help="Dynamic scheduler max wait cap (ms)")
+    parser.add_argument("--dynamic-bs-mid", type=int, help="Dynamic scheduler mid-tier batch size")
+    parser.add_argument("--dynamic-q2", type=int, help="Dynamic scheduler queue threshold 2")
+    parser.add_argument("--dynamic-timeout-mid-ms", type=float, help="Dynamic scheduler mid-tier timeout (ms)")
 
     # Model args
     parser.add_argument("--model-name", type=str, help="Name or path of the Hugging Face model")

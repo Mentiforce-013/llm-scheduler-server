@@ -192,6 +192,9 @@ class TestMetricsRegistry(unittest.TestCase):
     def test_scheduler_metrics_exist(self):
         """Verify scheduler metrics are registered."""
         self.assertIsNotNone(metrics.SCHEDULER_QUEUE_LENGTH)
+        self.assertIsNotNone(metrics.DYNAMIC_TARGET_BATCH_SIZE)
+        self.assertIsNotNone(metrics.DYNAMIC_CURRENT_TIMEOUT_MS)
+        self.assertIsNotNone(metrics.DYNAMIC_RELEASE_REASON)
 
     def test_token_metrics_exist(self):
         """Verify all token-level metrics are registered."""

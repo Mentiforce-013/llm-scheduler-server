@@ -33,6 +33,19 @@ SCHEDULER_QUEUE_LENGTH = Gauge(
     "batching_scheduler_queue_length",
     "Current number of requests in the scheduler queue."
 )
+DYNAMIC_TARGET_BATCH_SIZE = Gauge(
+    "batching_scheduler_dynamic_target_batch_size",
+    "Current target batch size computed by the dynamic scheduler."
+)
+DYNAMIC_CURRENT_TIMEOUT_MS = Gauge(
+    "batching_scheduler_dynamic_current_timeout_ms",
+    "Current timeout (ms) computed by the dynamic scheduler."
+)
+DYNAMIC_RELEASE_REASON = Counter(
+    "batching_scheduler_dynamic_release_reason_total",
+    "Dynamic scheduler batch release reasons.",
+    ["reason"]  # "full", "timeout", "max_wait"
+)
 
 # Token-Level Metrics
 TTFT = Histogram(

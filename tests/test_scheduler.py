@@ -1,8 +1,9 @@
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from batching_scheduler.schedulers.naive import NaiveScheduler
+from batching_scheduler.schedulers.dynamic import DynamicScheduler
 from batching_scheduler.server.request import Request
 from batching_scheduler.utils.config import ServerConfig
 from batching_scheduler.utils import metrics
@@ -163,6 +164,96 @@ class TestNaiveScheduler(unittest.TestCase):
         # Assert deltas
         self.assertEqual(final_count, initial_count + 2)
         self.assertEqual(final_sum, initial_sum + 5)  # 4 + 1
+
+
+class TestDynamicScheduler(unittest.TestCase):
+    """Unit tests for the DynamicScheduler."""
+
+    def setUp(self):
+        """Set up a clean scheduler and config for each test."""
+        self.mock_config = ServerConfig(
+            max_batch_size=6,
+            dynamic_bs_min=1,
+            dynamic_bs_max=4,
+            dynamic_q1=2,
+            dynamic_timeout_min_ms=5.0,
+            dynamic_timeout_max_ms=50.0,
+            dynamic_max_wait_ms=100.0,
+            dynamic_bs_mid=3,
+            dynamic_q2=4,
+            dynamic_timeout_mid_ms=20.0,
+        )
+        import batching_scheduler.schedulers.dynamic
+        batching_scheduler.schedulers.dynamic.config = self.mock_config
+
+        self.scheduler = DynamicScheduler()
+
+    def test_policy_mapping_step_function(self):
+        """Queue length maps to stepwise (batch size, timeout) policy."""
+        low = self.scheduler._compute_policy(1)
+        self.assertEqual(low.target_batch_size, 1)
+        self.assertEqual(low.timeout_ms, 5.0)
+
+        mid = self.scheduler._compute_policy(2)
+        self.assertEqual(mid.target_batch_size, 3)
+        self.assertEqual(mid.timeout_ms, 20.0)
+
+        high = self.scheduler._compute_policy(5)
+        self.assertEqual(high.target_batch_size, 4)
+        self.assertEqual(high.timeout_ms, 50.0)
+
+    def test_release_on_full_batch(self):
+        """Queue length reaching target batch size releases immediately."""
+        requests = [Request({"prompt": f"test {i}"}) for i in range(3)]
+        for req in requests:
+            req.arrival_time_monotonic = 0.0
+            self.scheduler.add_request(req)
+
+        before = metrics.DYNAMIC_RELEASE_REASON.labels(reason="full")._value.get()
+        with patch("batching_scheduler.schedulers.dynamic.time.monotonic", return_value=0.0):
+            batch, batch_size = self.scheduler.get_batch()
+
+        after = metrics.DYNAMIC_RELEASE_REASON.labels(reason="full")._value.get()
+        self.assertEqual(batch_size, 3)
+        self.assertEqual(batch, requests)
+        self.assertEqual(after, before + 1)
+
+    def test_release_on_timeout(self):
+        """Timeout should release underfilled queue when age exceeds timeout."""
+        self.scheduler.bs_min = 2
+        self.scheduler.timeout_min_ms = 10.0
+
+        request = Request({"prompt": "test"})
+        request.arrival_time_monotonic = 0.0
+        self.scheduler.add_request(request)
+
+        before = metrics.DYNAMIC_RELEASE_REASON.labels(reason="timeout")._value.get()
+        with patch("batching_scheduler.schedulers.dynamic.time.monotonic", return_value=0.02):
+            batch, batch_size = self.scheduler.get_batch()
+
+        after = metrics.DYNAMIC_RELEASE_REASON.labels(reason="timeout")._value.get()
+        self.assertEqual(batch_size, 1)
+        self.assertEqual(batch, [request])
+        self.assertEqual(after, before + 1)
+
+    def test_release_on_max_wait(self):
+        """Max wait cap should release even if timeout not reached."""
+        self.scheduler.max_wait_ms = 5.0
+        self.scheduler.timeout_min_ms = 50.0
+        self.scheduler.bs_min = 2
+
+        request = Request({"prompt": "test"})
+        request.arrival_time_monotonic = 0.0
+        self.scheduler.add_request(request)
+
+        before = metrics.DYNAMIC_RELEASE_REASON.labels(reason="max_wait")._value.get()
+        with patch("batching_scheduler.schedulers.dynamic.time.monotonic", return_value=0.01):
+            batch, batch_size = self.scheduler.get_batch()
+
+        after = metrics.DYNAMIC_RELEASE_REASON.labels(reason="max_wait")._value.get()
+        self.assertEqual(batch_size, 1)
+        self.assertEqual(batch, [request])
+        self.assertEqual(after, before + 1)
 
 
 if __name__ == "__main__":

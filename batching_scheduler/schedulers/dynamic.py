@@ -1,0 +1,94 @@
+import time
+from collections import deque
+from dataclasses import dataclass
+from typing import Deque, List, Tuple
+
+from batching_scheduler.schedulers.base import BaseScheduler
+from batching_scheduler.server.request import Request
+from batching_scheduler.utils.config import config
+from batching_scheduler.utils import metrics
+
+
+@dataclass(frozen=True)
+class DynamicPolicy:
+    target_batch_size: int
+    timeout_ms: float
+
+
+class DynamicScheduler(BaseScheduler):
+    """
+    A deterministic, config-driven scheduler that adapts batch size and timeout.
+
+    Policy:
+    - Map queue length to (target batch size, timeout) with step thresholds.
+    - Release on max wait cap, full batch, or timeout (in that order).
+    - FCFS ordering, no reordering.
+    """
+
+    def __init__(self):
+        self.queue: Deque[Request] = deque()
+        self.bs_min = config.dynamic_bs_min
+        self.bs_max = config.dynamic_bs_max or config.max_batch_size
+        self.q1 = config.dynamic_q1
+        self.timeout_min_ms = config.dynamic_timeout_min_ms
+        self.timeout_max_ms = config.dynamic_timeout_max_ms
+        self.max_wait_ms = config.dynamic_max_wait_ms
+
+        self.bs_mid = config.dynamic_bs_mid
+        self.q2 = config.dynamic_q2
+        self.timeout_mid_ms = config.dynamic_timeout_mid_ms
+        self.mid_enabled = all(
+            value is not None for value in [self.bs_mid, self.q2, self.timeout_mid_ms]
+        )
+
+    def add_request(self, request: Request):
+        """Adds a request to the FCFS queue."""
+        self.queue.append(request)
+
+    def get_batch(self) -> Tuple[List[Request], int]:
+        """
+        Forms a batch based on dynamic policy, max wait cap, and FCFS order.
+
+        Returns:
+            A tuple containing the list of requests and the batch size.
+            Returns an empty list if no batch is ready.
+        """
+        if not self.queue:
+            return [], 0
+
+        queue_len = len(self.queue)
+        policy = self._compute_policy(queue_len)
+        metrics.DYNAMIC_TARGET_BATCH_SIZE.set(policy.target_batch_size)
+        metrics.DYNAMIC_CURRENT_TIMEOUT_MS.set(policy.timeout_ms)
+
+        oldest_age_ms = (
+            time.monotonic() - self.queue[0].arrival_time_monotonic
+        ) * 1000.0
+
+        if oldest_age_ms >= self.max_wait_ms:
+            return self._release_batch(policy.target_batch_size, "max_wait")
+
+        if queue_len >= policy.target_batch_size:
+            return self._release_batch(policy.target_batch_size, "full")
+
+        if oldest_age_ms >= policy.timeout_ms:
+            return self._release_batch(policy.target_batch_size, "timeout")
+
+        return [], 0
+
+    def has_pending_requests(self) -> bool:
+        """Checks if there are any requests in the queue."""
+        return len(self.queue) > 0
+
+    def _compute_policy(self, queue_len: int) -> DynamicPolicy:
+        if queue_len < self.q1:
+            return DynamicPolicy(self.bs_min, self.timeout_min_ms)
+        if self.mid_enabled and queue_len < self.q2:
+            return DynamicPolicy(self.bs_mid, self.timeout_mid_ms)
+        return DynamicPolicy(self.bs_max, self.timeout_max_ms)
+
+    def _release_batch(self, target_size: int, reason: str) -> Tuple[List[Request], int]:
+        batch_size = min(len(self.queue), target_size)
+        batch = [self.queue.popleft() for _ in range(batch_size)]
+        metrics.DYNAMIC_RELEASE_REASON.labels(reason=reason).inc()
+        return batch, len(batch)

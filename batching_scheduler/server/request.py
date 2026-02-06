@@ -12,6 +12,7 @@ class Request:
     def __init__(self, request_data: Dict[str, Any]):
         self.request_id: str = f"req_{uuid.uuid4()}"
         self.arrival_time: float = time.time()
+        self.arrival_time_monotonic: float = time.monotonic()
         self.request_data: Dict[str, Any] = request_data
         self.completion_event: asyncio.Event = asyncio.Event()
         self.result: Optional[Dict[str, Any]] = None
