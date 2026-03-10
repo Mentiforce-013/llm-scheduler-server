@@ -4,7 +4,7 @@ from typing import Deque, List, Tuple
 
 from batching_scheduler.schedulers.base import BaseScheduler
 from batching_scheduler.server.request import Request
-from batching_scheduler.utils.config import config
+from batching_scheduler.utils.config import ServerConfig
 
 
 class NaiveScheduler(BaseScheduler):
@@ -15,7 +15,7 @@ class NaiveScheduler(BaseScheduler):
     maximum batch size is reached or the batch timeout is exceeded.
     """
 
-    def __init__(self):
+    def __init__(self, config: ServerConfig):
         self.queue: Deque[Request] = deque()
         self.max_batch_size = config.max_batch_size
         self.batch_timeout = config.batch_timeout

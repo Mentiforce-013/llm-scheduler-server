@@ -1,9 +1,12 @@
+import asyncio
 from fastapi import FastAPI, Request as FastAPIRequest, HTTPException
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import Response, JSONResponse, StreamingResponse
 from http import HTTPStatus
 import uvicorn
 import logging
 import time
+import json
+import queue
 from contextlib import asynccontextmanager
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
@@ -24,32 +27,26 @@ config = parse_args()
 # Setup logging
 setup_logging(config)
 logger = logging.getLogger(__name__)
+for warning in config.startup_warnings:
+    logger.warning(warning)
 
-# Be quiet in spawn mode: avoid noisy module-level prints
-if not (config.scheduler == "vllm" and config.vllm_mode == "spawn"):
+# Be quiet in vLLM runtime: avoid noisy module-level prints
+if config.runtime != "vllm":
     print(f"[main] Module loaded, config parsed", flush=True)
+    print(f"[main]   Runtime: {config.runtime}", flush=True)
     print(f"[main]   Scheduler: {config.scheduler}", flush=True)
     print(f"[main]   Model: {config.model_name}", flush=True)
     print(f"[main]   Device: {config.device}", flush=True)
-    if config.scheduler == "vllm":
-        print(f"[main]   vLLM mode: {config.vllm_mode}", flush=True)
+else:
+    print(f"[main] Module loaded, runtime=vllm", flush=True)
 
 from batching_scheduler.server.server import BatchingServer
 
-# Conditional import and instantiation based on scheduler type
-if config.scheduler == "vllm":
-    if config.vllm_mode == "embed":
-        from batching_scheduler.server.vllm_server import VLLMServer
-        server = VLLMServer(config)
-        logger.info("Using VLLMServer (embed AsyncLLMEngine)")
-    elif config.vllm_mode in ("proxy", "spawn"):
-        # In proxy/spawn modes we don't use local engine; we will mount a proxy router
-        server = None  # type: ignore
-        # Be quiet in spawn mode
-        if config.vllm_mode != "spawn":
-            logger.info(f"Using vLLM {config.vllm_mode} mode with base URL {config.vllm_base_url}")
-    else:
-        raise ValueError(f"Unknown vllm_mode: {config.vllm_mode}")
+# Runtime-based server composition
+if config.runtime == "vllm":
+    # Spawned vLLM subprocess + proxy; no local model engine.
+    server = None  # type: ignore
+    logger.info(f"Using spawned vLLM runtime with base URL {config.vllm_base_url}")
 else:
     server = BatchingServer(config)
     logger.info(f"Using BatchingServer with {config.scheduler} scheduler")
@@ -61,8 +58,8 @@ async def lifespan(app: FastAPI):
     Lifespan context manager for FastAPI application.
     Handles startup and shutdown events.
     """
-    # Be quiet in spawn mode
-    quiet_spawn = (config.scheduler == "vllm" and config.vllm_mode == "spawn")
+    # Be quiet in vLLM runtime
+    quiet_spawn = (config.runtime == "vllm")
     if not quiet_spawn:
         print(f"\n[main] ========== LIFESPAN STARTUP ==========", flush=True)
         logger.info("Starting lifespan context")
@@ -70,34 +67,33 @@ async def lifespan(app: FastAPI):
     # Startup: Initializes the model manager, scheduler, and other components
     # Startup: Depending on mode
     try:
-        if config.scheduler == "vllm" and config.vllm_mode in ("proxy", "spawn"):
-            # Optionally spawn child and mount proxy
+        if config.runtime == "vllm":
+            # Spawn child and mount proxy
             if not quiet_spawn:
-                print(f"[main] Starting in {config.vllm_mode} mode...", flush=True)
-                logger.info(f"Initializing vLLM {config.vllm_mode} mode")
+                print("[main] Starting vLLM runtime...", flush=True)
+                logger.info("Initializing spawned vLLM runtime")
 
-            if config.vllm_mode == "spawn":
-                if not quiet_spawn:
-                    print(f"[main] Spawning vLLM child at {config.vllm_host}:{config.vllm_port}", flush=True)
-                    logger.info(f"Creating VLLMSubprocessManager for {config.model_name}")
-
-                from batching_scheduler.server.vllm_spawn import VLLMSubprocessManager
-                app.state.vllm_child = VLLMSubprocessManager(
-                    host=config.vllm_host,
-                    port=config.vllm_port,
-                    model_name=config.model_name,
-                    extra_args=[],
-                )
-
-                if not quiet_spawn:
-                    print(f"[main] Starting vLLM subprocess...", flush=True)
-                    logger.info("Starting vLLM subprocess")
-                await app.state.vllm_child.start()
-                if not quiet_spawn:
-                    print(f"[main] vLLM child spawned, proxy will forward to {config.vllm_base_url}", flush=True)
-                    logger.info(f"vLLM subprocess started, proxy configured for {config.vllm_base_url}")
             if not quiet_spawn:
-                logger.info("vLLM proxy/spawn startup complete.")
+                print(f"[main] Spawning vLLM child at {config.vllm_host}:{config.vllm_port}", flush=True)
+                logger.info(f"Creating VLLMSubprocessManager for {config.model_name}")
+
+            from batching_scheduler.server.vllm_spawn import VLLMSubprocessManager
+            app.state.vllm_child = VLLMSubprocessManager(
+                host=config.vllm_host,
+                port=config.vllm_port,
+                model_name=config.model_name,
+                extra_args=config.vllm_launch_args,
+            )
+
+            if not quiet_spawn:
+                print("[main] Starting vLLM subprocess...", flush=True)
+                logger.info("Starting vLLM subprocess")
+            await app.state.vllm_child.start()
+            if not quiet_spawn:
+                print(f"[main] vLLM child spawned, proxy will forward to {config.vllm_base_url}", flush=True)
+                logger.info(f"vLLM subprocess started, proxy configured for {config.vllm_base_url}")
+            if not quiet_spawn:
+                logger.info("Spawned vLLM runtime startup complete.")
                 print(f"[main] Server ready on port {config.port}, proxying to vLLM at {config.vllm_base_url}", flush=True)
                 print(f"[main] ========== STARTUP COMPLETE ==========\n", flush=True)
         else:
@@ -122,8 +118,8 @@ async def lifespan(app: FastAPI):
         logger.info("Starting shutdown")
 
     try:
-        if config.scheduler == "vllm" and config.vllm_mode in ("proxy", "spawn"):
-            if config.vllm_mode == "spawn" and getattr(app.state, "vllm_child", None) is not None:
+        if config.runtime == "vllm":
+            if getattr(app.state, "vllm_child", None) is not None:
                 if not quiet_spawn:
                     print(f"[main] Stopping vLLM child process...", flush=True)
                     logger.info("Stopping vLLM child process")
@@ -131,7 +127,7 @@ async def lifespan(app: FastAPI):
                 if not quiet_spawn:
                     print(f"[main] vLLM child stopped", flush=True)
             if not quiet_spawn:
-                logger.info("vLLM proxy/spawn shutdown complete.")
+                logger.info("Spawned vLLM runtime shutdown complete.")
         else:
             if not quiet_spawn:
                 print(f"[main] Shutting down server...", flush=True)
@@ -158,9 +154,9 @@ app = FastAPI(
 async def health_check():
     """
     Health check endpoint.
-    In proxy/spawn modes, checks child vLLM health via /v1/models.
+    In vLLM runtime, checks child vLLM health via /v1/models.
     """
-    if config.scheduler == "vllm" and config.vllm_mode in ("proxy", "spawn"):
+    if config.runtime == "vllm":
         import httpx
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
@@ -297,6 +293,12 @@ def get_metrics_history(window: int = None):
         - Buffer is circular: oldest data evicted when full (default: 1000 points)
         - Disable via config: metrics_history_enabled=false
     """
+    if config.runtime == "vllm":
+        raise HTTPException(
+            status_code=HTTPStatus.NOT_IMPLEMENTED,
+            detail="Metrics history is unavailable in vLLM runtime."
+        )
+
     if not server.metrics_history:
         raise HTTPException(
             status_code=HTTPStatus.NOT_IMPLEMENTED,
@@ -320,9 +322,9 @@ def get_metrics_history(window: int = None):
 async def show_models():
     """
     Lists the available models.
-    In proxy/spawn modes, forward to child; else return local model.
+    In vLLM runtime, forward to child; else return local model.
     """
-    if config.scheduler == "vllm" and config.vllm_mode in ("proxy", "spawn"):
+    if config.runtime == "vllm":
         import httpx
         async with httpx.AsyncClient(timeout=10.0) as client:
             r = await client.get(f"{config.vllm_base_url}/v1/models")
@@ -345,9 +347,9 @@ async def show_models():
 async def create_completion(fastapi_request: FastAPIRequest):
     """
     OpenAI-compatible completions endpoint.
-    In proxy/spawn modes, forward to child with streaming; else use local server.
+    In vLLM runtime, forward to child with streaming; else use local server.
     """
-    if config.scheduler == "vllm" and config.vllm_mode in ("proxy", "spawn"):
+    if config.runtime == "vllm":
         import httpx
         start_time = time.time()
         metrics.REQUESTS_IN_FLIGHT.inc()
@@ -371,6 +373,61 @@ async def create_completion(fastapi_request: FastAPIRequest):
             request_data = await fastapi_request.json()
             request = await server.add_request(request_data)
             logger.info(f"Received request {request.request_id}")
+
+            if request.stream:
+                async def stream_sse():
+                    stream_had_error = False
+                    while True:
+                        if await fastapi_request.is_disconnected():
+                            request.cancelled = True
+                            break
+                        try:
+                            ev = await asyncio.to_thread(request.stream_queue.get, True, 0.25)
+                        except queue.Empty:
+                            continue
+
+                        if ev.kind == "delta":
+                            chunk = {
+                                "id": f"cmpl-{request.request_id}",
+                                "object": "text_completion",
+                                "created": ev.created,
+                                "model": config.model_name,
+                                "choices": [{
+                                    "text": ev.text,
+                                    "index": 0,
+                                    "finish_reason": None,
+                                }],
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                        elif ev.kind == "final":
+                            chunk = {
+                                "id": f"cmpl-{request.request_id}",
+                                "object": "text_completion",
+                                "created": ev.created,
+                                "model": config.model_name,
+                                "choices": [{
+                                    "text": "",
+                                    "index": 0,
+                                    "finish_reason": "stop",
+                                }],
+                                "usage": ev.usage,
+                            }
+                            yield f"data: {json.dumps(chunk)}\n\n"
+                        elif ev.kind == "error":
+                            stream_had_error = True
+                            err = {"error": {"message": ev.error or "streaming error", "type": "server_error"}}
+                            yield f"data: {json.dumps(err)}\n\n"
+                        elif ev.kind == "done":
+                            yield "data: [DONE]\n\n"
+                            break
+
+                    if stream_had_error:
+                        metrics.REQUESTS_TOTAL.labels(status='error').inc()
+                    else:
+                        metrics.REQUESTS_TOTAL.labels(status='success').inc()
+
+                return StreamingResponse(stream_sse(), media_type="text/event-stream")
+
             await request.wait_for_completion()
             if request.error:
                 logger.error(f"Request {request.request_id} failed: {request.error}")
@@ -384,31 +441,31 @@ async def create_completion(fastapi_request: FastAPIRequest):
             latency = time.time() - start_time
             metrics.REQUEST_LATENCY.observe(latency)
 
-# Mount proxy router for vLLM modes
-if config.scheduler == "vllm" and config.vllm_mode in ("proxy", "spawn"):
+# Mount proxy router for vLLM runtime
+if config.runtime == "vllm":
     from batching_scheduler.server.vllm_proxy import create_vllm_proxy_router
     app.include_router(create_vllm_proxy_router(config.vllm_base_url))
 
 
 def start_server():
     """Utility function to start the Uvicorn server."""
-    quiet_spawn = (config.scheduler == "vllm" and config.vllm_mode == "spawn")
+    quiet_spawn = (config.runtime == "vllm")
     if not quiet_spawn:
         logger.info(f"Starting server on {config.host}:{config.port}")
-        logger.info(f"Scheduler: {config.scheduler}")
-        if config.scheduler == "vllm":
-            logger.info(f"vLLM mode: {config.vllm_mode}")
-            if config.vllm_mode in ("proxy", "spawn"):
-                logger.info(f"vLLM target: {config.vllm_base_url}")
+        logger.info(f"Runtime: {config.runtime}")
+        if config.runtime == "custom":
+            logger.info(f"Scheduler: {config.scheduler}")
+        else:
+            logger.info(f"vLLM target: {config.vllm_base_url}")
         print(f"\n{'='*60}", flush=True)
         print(f"Starting Batching Scheduler Server", flush=True)
         print(f"  Host: {config.host}:{config.port}", flush=True)
-        print(f"  Scheduler: {config.scheduler}", flush=True)
+        print(f"  Runtime: {config.runtime}", flush=True)
+        if config.runtime == "custom":
+            print(f"  Scheduler: {config.scheduler}", flush=True)
         print(f"  Model: {config.model_name}", flush=True)
-        if config.scheduler == "vllm":
-            print(f"  vLLM mode: {config.vllm_mode}", flush=True)
-            if config.vllm_mode in ("proxy", "spawn"):
-                print(f"  vLLM target: {config.vllm_base_url}", flush=True)
+        if config.runtime == "vllm":
+            print(f"  vLLM target: {config.vllm_base_url}", flush=True)
         print(f"{'='*60}\n", flush=True)
 
     uvicorn.run(

@@ -1,10 +1,10 @@
-# Batching Scheduler
+# Batching Scheduler Server
 
-A highly extendable Python batching scheduler for machine learning inference, inspired by vLLM server mechanics.
+A Python batching scheduler server for machine learning inference research.
 
 ## Overview
 
-This project provides a production-ready batching scheduler system designed for efficient ML model inference. It features a modular architecture, a pluggable scheduler system, and deep integration with Hugging Face Transformers.
+This repo is the server component of a batching scheduler benchmarking tool.
 
 The system consists of two main components:
 - **llm-scheduler-server**: Multi-mode inference server with comprehensive monitoring
@@ -14,15 +14,12 @@ The architecture follows a clean client-server separation where the client handl
 
 ## Features
 
-- **Multi-Mode Server Architecture**: Supports three deployment modes:
+- **Multi-Mode Server Architecture**: Supports two runtime paths:
   - **Custom BatchingServer**: Full control over scheduling and batching logic
-  - **Embedded vLLM**: Direct vLLM integration with AsyncLLMEngine
-  - **vLLM Proxy/Spawn**: External vLLM server with proxy forwarding
+  - **vLLM Runtime (Spawned)**: Managed vLLM subprocess with proxy forwarding
 - **vLLM-Compatible API**: FastAPI-based server with OpenAI-compatible endpoints
-- **Extensible Scheduler System**: Easily add new scheduling algorithms (currently supports naive FCFS)
-- **Hugging Face Integration**: Load and serve any model from the Hugging Face Hub
-- **High Performance**: Asynchronous processing, dynamic batching, and performance optimizations
-- **Production-Ready**: Comprehensive monitoring, structured logging, metrics, and health checks
+- **Extensible Scheduler System**: Easily add new scheduling algorithms (currently naive FIFO and dynamic queue length + timeout heuristic)
+- **Hugging Face Integration**: Load and serve any model 
 
 ## Getting Started
 
@@ -53,54 +50,34 @@ The architecture follows a clean client-server separation where the client handl
    pip install -r requirements.txt
    ```
 
-4. For development, install additional tools:
+4. For development:
    ```bash
    pip install -r requirements-dev.txt
    ```
 
 ### Running the Server
 
-The server supports three deployment modes:
+The server supports two runtime paths:
 
 **1. Custom BatchingServer (Default)**
 ```bash
 python -m batching_scheduler \
+  --runtime custom \
   --scheduler naive \
-  --model-name microsoft/DialoGPT-medium \
+  --model-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
   --max-batch-size 32 \
   --batch-timeout 100
 ```
 
-**2. Embedded vLLM**
+**2. vLLM Runtime (Auto-start vLLM subprocess)**
 ```bash
 python -m batching_scheduler \
-  --scheduler vllm \
-  --vllm-mode embed \
-  --model-name microsoft/DialoGPT-medium
-```
-
-**3. vLLM Proxy Mode (External vLLM)**
-```bash
-# Start external vLLM server first
-python -m vllm.entrypoints.openai.api_server \
-  --model microsoft/DialoGPT-medium \
-  --port 8001
-
-# Start proxy server
-python -m batching_scheduler \
-  --scheduler vllm \
-  --vllm-mode proxy \
-  --vllm-base-url http://localhost:8001
-```
-
-**4. vLLM Spawn Mode (Auto-start vLLM)**
-```bash
-python -m batching_scheduler \
-  --scheduler vllm \
-  --vllm-mode spawn \
-  --model-name microsoft/DialoGPT-medium \
+  --runtime vllm \
+  --model-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
   --vllm-host 127.0.0.1 \
-  --vllm-port 8001
+  --vllm-port 8001 \
+  --vllm-launch-arg --dtype \
+  --vllm-launch-arg bfloat16
 ```
 
 ## Architecture
@@ -115,23 +92,14 @@ The batching scheduler follows a modular architecture with clear separation of c
 - **Engine Layer** (`batching_scheduler/engine/`): Model management and batch processing logic
 - **Utils Layer** (`batching_scheduler/utils/`): Configuration, logging, metrics, and GPU monitoring
 
-**2. Embedded vLLM Mode**
-- **VLLMServer**: Direct integration with vLLM's AsyncLLMEngine
-- **Streaming API**: Full vLLM streaming capabilities with telemetry instrumentation
-- **Unified Metrics**: Combined application and GPU metrics in single endpoint
-
-**3. vLLM Proxy/Spawn Mode**
+**2. vLLM Runtime**
 - **Proxy Layer**: HTTP proxy forwarding to external vLLM server
 - **Spawn Manager**: Automatic vLLM subprocess management
 - **Metrics Correlation**: Application-level metrics with vLLM server integration
 
 ### Request Flow
 - **Custom Mode**: `HTTP POST → Request Object → Scheduler Queue → Batch Formation → Model Inference → Response`
-- **vLLM Modes**: `HTTP POST → vLLM Engine → Streaming Response → Metrics Collection`
-
-## Monitoring & Metrics
-
-The server exposes Prometheus metrics at the `/metrics` endpoint for comprehensive observability.
+- **vLLM Runtime**: `HTTP POST → Proxy Forwarding → Spawned vLLM → Streaming Response`
 
 ### Available Metrics
 
@@ -147,7 +115,7 @@ The server exposes Prometheus metrics at the `/metrics` endpoint for comprehensi
 #### Scheduler Metrics
 - `batching_scheduler_queue_length` (Gauge) - Current queue depth
 
-#### Token-Level Metrics (LLM-Specific)
+#### Token-Level Metrics
 - `batching_scheduler_time_to_first_token_seconds` (Histogram) - **TTFT**: Time from request arrival to first token generation
 - `batching_scheduler_time_per_output_token_seconds` (Histogram) - **TPOT**: Average time per output token
 - `batching_scheduler_tokens_total` (Counter) - Total tokens processed, labeled by type (input/output)
@@ -178,8 +146,6 @@ histogram_quantile(0.95, rate(batching_scheduler_batch_processing_latency_second
 ```
 
 ### Accessing Metrics
-
-The server provides metrics in multiple formats:
 
 ```bash
 # Prometheus text format (for Prometheus scraping)
@@ -448,12 +414,10 @@ Consider monitoring these key metrics in your dashboard:
 
 ### Server Modes Overview
 
-Choose the appropriate server mode based on your requirements:
+Choose the appropriate runtime based on your requirements:
 
 - **Custom BatchingServer**: Full control over scheduling, batching policies, and model management
-- **Embedded vLLM**: Leverage vLLM's continuous batching with custom telemetry
-- **vLLM Proxy**: Use existing vLLM server with enhanced monitoring and metrics
-- **vLLM Spawn**: Automatic vLLM server management with integrated monitoring
+- **vLLM Runtime (Spawned)**: Automatic vLLM server management with integrated monitoring
 
 ### Making Inference Requests
 

@@ -1,8 +1,7 @@
-from typing import Type
-
 from batching_scheduler.schedulers.base import BaseScheduler
 from batching_scheduler.schedulers.naive import NaiveScheduler
 from batching_scheduler.schedulers.dynamic import DynamicScheduler
+from batching_scheduler.utils.config import ServerConfig
 
 # A mapping of scheduler names to their corresponding classes
 _SCHEDULER_REGISTRY = {
@@ -22,12 +21,13 @@ class SchedulerFactory:
     """
 
     @staticmethod
-    def create_scheduler(scheduler_name: str) -> BaseScheduler:
+    def create_scheduler(scheduler_name: str, config: ServerConfig) -> BaseScheduler:
         """
         Creates and returns a scheduler instance based on its name.
 
         Args:
             scheduler_name: The name of the scheduler to create.
+            config: Server configuration used to initialize scheduler policy.
 
         Returns:
             An instance of the requested scheduler.
@@ -41,4 +41,4 @@ class SchedulerFactory:
                 f"Unknown scheduler: '{scheduler_name}'. "
                 f"Available schedulers: {list(_SCHEDULER_REGISTRY.keys())}"
             )
-        return scheduler_class()
+        return scheduler_class(config)

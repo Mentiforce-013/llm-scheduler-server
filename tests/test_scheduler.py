@@ -14,16 +14,11 @@ class TestNaiveScheduler(unittest.TestCase):
 
     def setUp(self):
         """Set up a clean scheduler and config for each test."""
-        # Mock the global config
         self.mock_config = ServerConfig(
             max_batch_size=4,
             batch_timeout=0.1
         )
-        # This is a bit of a hack. In a real app, we'd use dependency injection.
-        import batching_scheduler.schedulers.naive
-        batching_scheduler.schedulers.naive.config = self.mock_config
-        
-        self.scheduler = NaiveScheduler()
+        self.scheduler = NaiveScheduler(self.mock_config)
 
     def test_add_request(self):
         """Adding a request increases queue length and preserves object identity."""
@@ -183,10 +178,7 @@ class TestDynamicScheduler(unittest.TestCase):
             dynamic_q2=4,
             dynamic_timeout_mid_ms=20.0,
         )
-        import batching_scheduler.schedulers.dynamic
-        batching_scheduler.schedulers.dynamic.config = self.mock_config
-
-        self.scheduler = DynamicScheduler()
+        self.scheduler = DynamicScheduler(self.mock_config)
 
     def test_policy_mapping_step_function(self):
         """Queue length maps to stepwise (batch size, timeout) policy."""

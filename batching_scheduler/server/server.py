@@ -26,7 +26,7 @@ class BatchingServer:
     def __init__(self, config: ServerConfig):
         self.config = config
         self.model_manager = ModelManager(config)
-        self.scheduler = SchedulerFactory.create_scheduler(config.scheduler)
+        self.scheduler = SchedulerFactory.create_scheduler(config.scheduler, config)
         self.batch_processor: BatchProcessor | None = None
 
         # Background GPU monitoring (runs in separate thread)
@@ -138,7 +138,7 @@ class BatchingServer:
 
                 if self.batch_processor:
                     try:
-                        results = self.batch_processor.process_batch(batch)
+                        results = await asyncio.to_thread(self.batch_processor.process_batch, batch)
                         # Set the result for each request in the batch
                         for request, result in zip(batch, results):
                             request.set_result(result)

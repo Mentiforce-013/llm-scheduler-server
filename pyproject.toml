@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "batching_scheduler"
 version = "0.1.0"
 authors = [
-    { name="Your Name", email="your.email@example.com" },
+    { name="Joseph Garuccio", email="garucciojoey@gmail.com" },
 ]
 description = "A highly extendable Python batching scheduler for ML inference."
 readme = "README.md"

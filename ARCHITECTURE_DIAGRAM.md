@@ -60,25 +60,17 @@
 │                              │                                       │
 │                              ▼                                       │
 │  ┌──────────────────────────────────────────────────────────────┐  │
-│  │           Server Architecture (Multi-Mode)                   │  │
+│  │           Server Architecture (Runtime Paths)                │  │
 │  │                                                               │  │
-│  │  ┌────────────────┐         ┌────────────────┐              │  │
-│  │  │ BatchingServer │         │  VLLMServer    │              │  │
-│  │  │ (Custom)       │         │  (vLLM Embed)  │              │  │
-│  │  │                │         │                │              │  │
-│  │  │ • Request Queue│         │ • AsyncLLMEngine│             │  │
-│  │  │ • Scheduler    │         │ • Streaming API│              │  │
-│  │  │ • BatchProc    │         │ • Direct vLLM  │              │  │
-│  │  │ • ModelManager │         │ • Telemetry    │              │  │
-│  │  └────────────────┘         └────────────────┘              │  │
-│  │         │                           │                        │  │
-│  │         └───────────┬───────────────┘                        │  │
-│  │                     │                                        │  │
-│  │                     ▼                                        │  │
-│  │              ┌─────────────────┐                             │  │
-│  │              │ vLLM Proxy/Spawn│                             │  │
-│  │              │ (External vLLM) │                             │  │
-│  │              └─────────────────┘                             │  │
+│  │  ┌────────────────┐         ┌─────────────────┐             │  │
+│  │  │ BatchingServer │         │ vLLM Spawn+Proxy│             │  │
+│  │  │ (Custom Runtime)         │ (vLLM Runtime)  │             │  │
+│  │  │                │         │                 │             │  │
+│  │  │ • Request Queue│         │ • Spawn Manager │             │  │
+│  │  │ • Scheduler    │         │ • HTTP Forward  │             │  │
+│  │  │ • BatchProc    │         │ • Launch Args   │             │  │
+│  │  │ • ModelManager │         │ • Health Checks │             │  │
+│  │  └────────────────┘         └─────────────────┘             │  │
 │  └──────────────────────────────────────────────────────────────┘  │
 │                                                                     │
 │  ┌──────────────────────────────────────────────────────────────┐  │
@@ -122,9 +114,9 @@ KEY ARCHITECTURAL BOUNDARIES:
    • Dictate server scheduling policies
 
 ✅ SERVER-SIDE (llm-scheduler-server):
-   • OpenAI-compatible API endpoints (FastAPI with multiple modes)
+   • OpenAI-compatible API endpoints (FastAPI with runtime selection)
    • Request batching & scheduling (BatchingServer, NaiveScheduler)
-   • Model inference execution (BatchProcessor, VLLMServer)
+   • Model inference execution (BatchProcessor, spawned vLLM subprocess)
    • KV cache management (via vLLM integration)
    • Resource monitoring (AsyncGPUMonitor)
    • Prometheus metrics exposure (multiple endpoints)
@@ -174,7 +166,7 @@ INDUSTRY ALIGNMENT:
    - **Analysis**: Complete analysis pipeline with plots, reports, and metrics computation
 
 2. **Server Architecture (llm-scheduler-server)**
-   - **Multi-Mode Support**: BatchingServer (custom), VLLMServer (embedded), vLLM Proxy/Spawn
+   - **Runtime Paths**: BatchingServer (custom), vLLM spawn+proxy runtime
    - **Scheduling**: NaiveScheduler with FCFS and timeout-based batching
    - **Model Management**: ModelManager with HuggingFace integration
    - **Batch Processing**: BatchProcessor for custom inference pipeline
@@ -194,7 +186,7 @@ The architecture has been successfully implemented with proper client-server sep
 
 1. **✅ Client-Side (llm-benchmark-client)**: Complete benchmark harness with workload generation, arrival patterns, HTTP client, telemetry collection, and comprehensive analysis pipeline
 
-2. **✅ Server-Side (llm-scheduler-server)**: Multi-mode inference server supporting custom batching, embedded vLLM, and proxy/spawn modes with full observability
+2. **✅ Server-Side (llm-scheduler-server)**: Inference server supporting custom batching and spawned-vLLM runtime with full observability
 
 3. **✅ Clean Separation**: No client-side batching simulation, proper HTTP-based telemetry, standardized OpenAI-compatible API
 
