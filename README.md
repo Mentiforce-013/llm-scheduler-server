@@ -25,10 +25,9 @@ The architecture follows a clean client-server separation where the client handl
 
 ### Installation
 
-1. Clone the repository:
+1. Open the repository root:
    ```bash
-   git clone https://github.com/your-username/batching-scheduler.git
-   cd batching-scheduler
+   cd llm-scheduler-server
    ```
 
 2. Create a virtual environment (recommended):
@@ -66,7 +65,7 @@ python -m batching_scheduler \
   --scheduler naive \
   --model-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
   --max-batch-size 32 \
-  --batch-timeout 100
+  --batch-timeout 0.1
 ```
 
 **2. vLLM Runtime (Auto-start vLLM subprocess)**
@@ -76,8 +75,8 @@ python -m batching_scheduler \
   --model-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
   --vllm-host 127.0.0.1 \
   --vllm-port 8001 \
-  --vllm-launch-arg --dtype \
-  --vllm-launch-arg bfloat16
+  --vllm-launch-arg=--dtype \
+  --vllm-launch-arg=bfloat16
 ```
 
 ## Architecture
