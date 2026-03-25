@@ -218,6 +218,71 @@ class TestDynamicScheduler(unittest.TestCase):
         self.assertEqual(high.target_batch_size, 4)
         self.assertEqual(high.timeout_ms, 50.0)
 
+    def test_mid_tier_is_derived_when_not_configured(self):
+        """Dynamic scheduler should remain 3-tier even without explicit mid inputs."""
+        scheduler = DynamicScheduler(
+            ServerConfig(
+                max_batch_size=10,
+                dynamic_bs_min=2,
+                dynamic_bs_max=10,
+                dynamic_q1=2,
+                dynamic_timeout_min_ms=4.0,
+                dynamic_timeout_max_ms=20.0,
+                dynamic_max_wait_ms=100.0,
+                dynamic_bs_mid=None,
+                dynamic_q2=None,
+                dynamic_timeout_mid_ms=None,
+            )
+        )
+
+        self.assertEqual(scheduler.bs_mid, 6)
+        self.assertEqual(scheduler.q2, 6)
+        self.assertEqual(scheduler.timeout_mid_ms, 12.0)
+        self.assertTrue(scheduler.mid_enabled)
+
+        low = scheduler._compute_policy(1)
+        mid = scheduler._compute_policy(2)
+        high = scheduler._compute_policy(6)
+        self.assertEqual(low.target_batch_size, 2)
+        self.assertEqual(mid.target_batch_size, 6)
+        self.assertEqual(high.target_batch_size, 10)
+
+    def test_invalid_tier_thresholds_raise(self):
+        """Non-monotone queue thresholds should fail fast."""
+        with self.assertRaises(ValueError):
+            DynamicScheduler(
+                ServerConfig(
+                    max_batch_size=8,
+                    dynamic_bs_min=2,
+                    dynamic_bs_max=8,
+                    dynamic_q1=4,
+                    dynamic_timeout_min_ms=4.0,
+                    dynamic_timeout_max_ms=20.0,
+                    dynamic_max_wait_ms=100.0,
+                    dynamic_bs_mid=4,
+                    dynamic_q2=4,  # Must be > q1
+                    dynamic_timeout_mid_ms=10.0,
+                )
+            )
+
+    def test_invalid_mid_batch_size_raise(self):
+        """Mid batch target must remain between low and high targets."""
+        with self.assertRaises(ValueError):
+            DynamicScheduler(
+                ServerConfig(
+                    max_batch_size=8,
+                    dynamic_bs_min=2,
+                    dynamic_bs_max=8,
+                    dynamic_q1=2,
+                    dynamic_timeout_min_ms=4.0,
+                    dynamic_timeout_max_ms=20.0,
+                    dynamic_max_wait_ms=100.0,
+                    dynamic_bs_mid=9,  # Must be <= bs_max
+                    dynamic_q2=6,
+                    dynamic_timeout_mid_ms=10.0,
+                )
+            )
+
     def test_release_on_full_batch(self):
         """Queue length reaching target batch size releases immediately."""
         requests = [Request({"prompt": f"test {i}"}) for i in range(3)]

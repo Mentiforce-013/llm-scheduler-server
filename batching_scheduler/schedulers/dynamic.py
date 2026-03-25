@@ -35,12 +35,30 @@ class DynamicScheduler(BaseScheduler):
         self.timeout_max_ms = config.dynamic_timeout_max_ms
         self.max_wait_ms = config.dynamic_max_wait_ms
 
-        self.bs_mid = config.dynamic_bs_mid
-        self.q2 = config.dynamic_q2
-        self.timeout_mid_ms = config.dynamic_timeout_mid_ms
-        self.mid_enabled = all(
-            value is not None for value in [self.bs_mid, self.q2, self.timeout_mid_ms]
+        if self.bs_max < self.bs_min:
+            raise ValueError(
+                f"Invalid dynamic policy: bs_max ({self.bs_max}) must be >= bs_min ({self.bs_min})."
+            )
+
+        # Build a true 3-tier policy by deriving mid-tier defaults when omitted.
+        self.bs_mid = (
+            config.dynamic_bs_mid
+            if config.dynamic_bs_mid is not None
+            else (self.bs_min + self.bs_max) // 2
         )
+        self.q2 = (
+            config.dynamic_q2
+            if config.dynamic_q2 is not None
+            else max(self.q1 + 1, self.bs_mid)
+        )
+        self.timeout_mid_ms = (
+            config.dynamic_timeout_mid_ms
+            if config.dynamic_timeout_mid_ms is not None
+            else (self.timeout_min_ms + self.timeout_max_ms) / 2.0
+        )
+
+        self._validate_policy()
+        self.mid_enabled = True
 
     def add_request(self, request: Request):
         """Adds a request to the FCFS queue."""
@@ -108,9 +126,31 @@ class DynamicScheduler(BaseScheduler):
     def _compute_policy(self, queue_len: int) -> DynamicPolicy:
         if queue_len < self.q1:
             return DynamicPolicy(self.bs_min, self.timeout_min_ms)
-        if self.mid_enabled and queue_len < self.q2:
+        if queue_len < self.q2:
             return DynamicPolicy(self.bs_mid, self.timeout_mid_ms)
         return DynamicPolicy(self.bs_max, self.timeout_max_ms)
+
+    def _validate_policy(self) -> None:
+        if self.q1 < 1:
+            raise ValueError(f"Invalid dynamic policy: q1 ({self.q1}) must be >= 1.")
+        if self.q2 <= self.q1:
+            raise ValueError(
+                f"Invalid dynamic policy: q2 ({self.q2}) must be > q1 ({self.q1})."
+            )
+        if not (self.bs_min <= self.bs_mid <= self.bs_max):
+            raise ValueError(
+                "Invalid dynamic policy: expected bs_min <= bs_mid <= bs_max, "
+                f"got {self.bs_min}, {self.bs_mid}, {self.bs_max}."
+            )
+        if not (self.timeout_min_ms <= self.timeout_mid_ms <= self.timeout_max_ms):
+            raise ValueError(
+                "Invalid dynamic policy: expected timeout_min_ms <= timeout_mid_ms <= timeout_max_ms, "
+                f"got {self.timeout_min_ms}, {self.timeout_mid_ms}, {self.timeout_max_ms}."
+            )
+        if self.max_wait_ms <= 0:
+            raise ValueError(
+                f"Invalid dynamic policy: max_wait_ms ({self.max_wait_ms}) must be > 0."
+            )
 
     def _release_batch(self, target_size: int, reason: str) -> Tuple[List[Request], int]:
         batch_size = min(len(self.queue), target_size)
