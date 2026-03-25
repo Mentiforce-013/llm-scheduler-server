@@ -47,6 +47,7 @@ class BatchingServer:
 
         # Event for batch completion signaling (created in startup to match event loop)
         self.batch_completed: Optional[asyncio.Event] = None
+        self.request_arrived: Optional[asyncio.Event] = None
 
     async def startup(self):
         """Initializes the server and starts the processing loop."""
@@ -57,6 +58,7 @@ class BatchingServer:
 
         # Create event in the current event loop (avoids loop binding issues)
         self.batch_completed = asyncio.Event()
+        self.request_arrived = asyncio.Event()
 
         # Start background GPU monitoring (non-blocking, separate thread)
         self.gpu_monitor.start()
@@ -81,6 +83,8 @@ class BatchingServer:
         """Stops the processing loop and cleans up resources."""
         logger.info("Shutting down BatchingServer...")
         self._running = False
+        if self.request_arrived:
+            self.request_arrived.set()
 
         # Stop background GPU monitoring
         self.gpu_monitor.stop()
@@ -121,6 +125,8 @@ class BatchingServer:
         """Creates a Request object and adds it to the scheduler."""
         request = Request(request_data)
         self.scheduler.add_request(request)
+        if self.request_arrived:
+            self.request_arrived.set()
         return request
 
     async def _processing_loop(self):
@@ -164,8 +170,24 @@ class BatchingServer:
             # Update token throughput metrics periodically
             self._update_throughput_metrics()
 
-            # Sleep for a short duration to prevent busy-waiting
-            await asyncio.sleep(0.01)
+            # Scheduler controls when next release decision should be checked.
+            wait_s = self.scheduler.next_check_delay_s()
+            # Keep periodic throughput updates alive even when idle.
+            wait_s = 1.0 if wait_s is None else min(wait_s, 1.0)
+
+            if wait_s <= 0.0:
+                await asyncio.sleep(0)
+                continue
+
+            if self.request_arrived:
+                try:
+                    await asyncio.wait_for(self.request_arrived.wait(), timeout=wait_s)
+                except asyncio.TimeoutError:
+                    pass
+                finally:
+                    self.request_arrived.clear()
+            else:
+                await asyncio.sleep(wait_s)
         logger.info("Processing loop stopped.")
 
     def _update_throughput_metrics(self):

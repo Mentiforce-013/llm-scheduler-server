@@ -1,7 +1,7 @@
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, List, Tuple
+from typing import Deque, List, Optional, Tuple
 
 from batching_scheduler.schedulers.base import BaseScheduler
 from batching_scheduler.server.request import Request
@@ -27,7 +27,8 @@ class DynamicScheduler(BaseScheduler):
 
     def __init__(self, config: ServerConfig):
         self.queue: Deque[Request] = deque()
-        self.bs_min = config.dynamic_bs_min
+        # Keep a non-singleton low-load target to preserve accumulation opportunity.
+        self.bs_min = max(2, config.dynamic_bs_min)
         self.bs_max = config.dynamic_bs_max or config.max_batch_size
         self.q1 = config.dynamic_q1
         self.timeout_min_ms = config.dynamic_timeout_min_ms
@@ -79,6 +80,30 @@ class DynamicScheduler(BaseScheduler):
     def has_pending_requests(self) -> bool:
         """Checks if there are any requests in the queue."""
         return len(self.queue) > 0
+
+    def next_check_delay_s(self) -> Optional[float]:
+        """
+        Returns the delay until dynamic policy can change batch readiness.
+        """
+        if not self.queue:
+            return None
+
+        queue_len = len(self.queue)
+        policy = self._compute_policy(queue_len)
+        oldest_age_ms = (
+            time.monotonic() - self.queue[0].arrival_time_monotonic
+        ) * 1000.0
+
+        if oldest_age_ms >= self.max_wait_ms:
+            return 0.0
+        if queue_len >= policy.target_batch_size:
+            return 0.0
+        if oldest_age_ms >= policy.timeout_ms:
+            return 0.0
+
+        next_deadline_ms = min(self.max_wait_ms, policy.timeout_ms)
+        remaining_ms = next_deadline_ms - oldest_age_ms
+        return max(0.0, remaining_ms / 1000.0)
 
     def _compute_policy(self, queue_len: int) -> DynamicPolicy:
         if queue_len < self.q1:

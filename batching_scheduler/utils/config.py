@@ -28,7 +28,7 @@ class ServerConfig(BaseSettings):
     scheduler: str = "naive"
     max_batch_size: int = 32
     batch_timeout: float = 0.1  # seconds
-    dynamic_bs_min: int = 1
+    dynamic_bs_min: int = 2
     dynamic_bs_max: Optional[int] = None
     dynamic_q1: int = 2
     dynamic_timeout_min_ms: float = 2.0
@@ -169,6 +169,13 @@ def parse_args() -> ServerConfig:
 
     cfg = ServerConfig(**cli_args)
     cfg.startup_warnings = startup_warnings
+
+    if cfg.runtime == "custom" and cfg.scheduler == "dynamic" and cfg.dynamic_bs_min < 2:
+        cfg.dynamic_bs_min = 2
+        cfg.startup_warnings.append(
+            "NORMALIZATION: dynamic_bs_min values below 2 are unsupported for dynamic "
+            "scheduler low-load behavior; using dynamic_bs_min=2."
+        )
 
     # Legacy normalization for environment-driven scheduler selection.
     if cfg.runtime == "custom" and cfg.scheduler == "vllm":

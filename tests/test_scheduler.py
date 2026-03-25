@@ -74,6 +74,30 @@ class TestNaiveScheduler(unittest.TestCase):
         self.assertEqual(batch_size, 0)
         self.assertEqual(len(self.scheduler.queue), 1)
 
+    def test_next_check_delay_empty_queue(self):
+        """Without pending requests, scheduler has no release deadline."""
+        self.assertIsNone(self.scheduler.next_check_delay_s())
+
+    def test_next_check_delay_full_batch_is_immediate(self):
+        """If max batch size is met, delay to next decision is zero."""
+        for i in range(4):
+            self.scheduler.add_request(Request({"prompt": f"test {i}"}))
+        self.assertEqual(self.scheduler.next_check_delay_s(), 0.0)
+
+    def test_next_check_delay_tracks_timeout_remaining(self):
+        """Delay is the remaining timeout until oldest request reaches deadline."""
+        request = Request({"prompt": "test"})
+        request.arrival_time = 100.0
+        self.scheduler.add_request(request)
+
+        with patch("batching_scheduler.schedulers.naive.time.time", return_value=100.04):
+            delay = self.scheduler.next_check_delay_s()
+
+        self.assertIsNotNone(delay)
+        assert delay is not None
+        self.assertGreater(delay, 0.0)
+        self.assertLess(delay, 0.1)
+
     def _get_histogram_count(self, histogram):
         """Get count value from histogram by parsing collect() output."""
         samples = list(histogram.collect())
@@ -168,7 +192,7 @@ class TestDynamicScheduler(unittest.TestCase):
         """Set up a clean scheduler and config for each test."""
         self.mock_config = ServerConfig(
             max_batch_size=6,
-            dynamic_bs_min=1,
+            dynamic_bs_min=2,
             dynamic_bs_max=4,
             dynamic_q1=2,
             dynamic_timeout_min_ms=5.0,
@@ -183,7 +207,7 @@ class TestDynamicScheduler(unittest.TestCase):
     def test_policy_mapping_step_function(self):
         """Queue length maps to stepwise (batch size, timeout) policy."""
         low = self.scheduler._compute_policy(1)
-        self.assertEqual(low.target_batch_size, 1)
+        self.assertEqual(low.target_batch_size, 2)
         self.assertEqual(low.timeout_ms, 5.0)
 
         mid = self.scheduler._compute_policy(2)
@@ -227,6 +251,43 @@ class TestDynamicScheduler(unittest.TestCase):
         self.assertEqual(batch_size, 1)
         self.assertEqual(batch, [request])
         self.assertEqual(after, before + 1)
+
+    def test_low_tier_non_singleton_does_not_release_immediately(self):
+        """Low tier must keep a non-singleton accumulation opportunity."""
+        scheduler = DynamicScheduler(
+            ServerConfig(
+                max_batch_size=6,
+                dynamic_bs_min=1,
+                dynamic_bs_max=4,
+                dynamic_q1=2,
+                dynamic_timeout_min_ms=5.0,
+                dynamic_timeout_max_ms=50.0,
+                dynamic_max_wait_ms=100.0,
+            )
+        )
+        request = Request({"prompt": "test"})
+        request.arrival_time_monotonic = 0.0
+        scheduler.add_request(request)
+
+        with patch("batching_scheduler.schedulers.dynamic.time.monotonic", return_value=0.0):
+            batch, batch_size = scheduler.get_batch()
+
+        self.assertEqual(batch_size, 0)
+        self.assertEqual(len(batch), 0)
+
+    def test_next_check_delay_dynamic_deadline(self):
+        """Dynamic scheduler computes delay from policy timeout/max-wait deadlines."""
+        request = Request({"prompt": "test"})
+        request.arrival_time_monotonic = 0.0
+        self.scheduler.add_request(request)
+
+        with patch("batching_scheduler.schedulers.dynamic.time.monotonic", return_value=0.001):
+            delay = self.scheduler.next_check_delay_s()
+
+        self.assertIsNotNone(delay)
+        assert delay is not None
+        self.assertGreater(delay, 0.0)
+        self.assertLess(delay, 0.01)
 
     def test_release_on_max_wait(self):
         """Max wait cap should release even if timeout not reached."""

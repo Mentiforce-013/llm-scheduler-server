@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from batching_scheduler.server.request import Request
 
@@ -43,5 +43,17 @@ class BaseScheduler(ABC):
 
         Returns:
             True if there are pending requests, False otherwise.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def next_check_delay_s(self) -> Optional[float]:
+        """
+        Returns the scheduler-owned delay until the next batch decision.
+
+        Returns:
+            Delay in seconds before `get_batch` should be checked again.
+            Returns 0.0 when a decision can be made immediately.
+            Returns None when no pending requests exist.
         """
         raise NotImplementedError

@@ -1,6 +1,6 @@
 import time
 from collections import deque
-from typing import Deque, List, Tuple
+from typing import Deque, List, Optional, Tuple
 
 from batching_scheduler.schedulers.base import BaseScheduler
 from batching_scheduler.server.request import Request
@@ -49,6 +49,20 @@ class NaiveScheduler(BaseScheduler):
     def has_pending_requests(self) -> bool:
         """Checks if there are any requests in the queue."""
         return len(self.queue) > 0
+
+    def next_check_delay_s(self) -> Optional[float]:
+        """
+        Returns the delay until naive policy can change batch readiness.
+        """
+        if not self.queue:
+            return None
+
+        if len(self.queue) >= self.max_batch_size:
+            return 0.0
+
+        first_request_time = self.queue[0].arrival_time
+        remaining = self.batch_timeout - (time.time() - first_request_time)
+        return max(0.0, remaining)
 
     def _form_batch(self, size: int) -> Tuple[List[Request], int]:
         """Extracts a batch of a given size from the front of the queue."""
