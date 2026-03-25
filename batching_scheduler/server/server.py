@@ -132,12 +132,26 @@ class BatchingServer:
     async def _processing_loop(self):
         """The core loop that continuously checks for batches and processes them."""
         logger.info("Starting processing loop.")
+        next_intended_deadline = time.monotonic()
+        next_wake_reason = "post_batch"
         while self._running:
+            actual_wakeup = time.monotonic()
+            drift_ms = (actual_wakeup - next_intended_deadline) * 1000.0
+            logger.debug(
+                "scheduler_wakeup intended_deadline=%.6f actual_wakeup=%.6f drift_ms=%.3f wake_reason=%s",
+                next_intended_deadline,
+                actual_wakeup,
+                drift_ms,
+                next_wake_reason,
+            )
+
             # Update queue length metric
             metrics.SCHEDULER_QUEUE_LENGTH.set(len(self.scheduler.queue))
 
             batch, batch_size = self.scheduler.get_batch()
+            processed_batch = False
             if batch_size > 0:
+                processed_batch = True
                 logger.info(f"Processing batch of size: {batch_size}")
                 metrics.BATCH_SIZE.observe(batch_size)
                 start_time = time.time()
@@ -176,18 +190,24 @@ class BatchingServer:
             wait_s = 1.0 if wait_s is None else min(wait_s, 1.0)
 
             if wait_s <= 0.0:
+                next_intended_deadline = time.monotonic()
+                next_wake_reason = "post_batch" if processed_batch else "timeout"
                 await asyncio.sleep(0)
                 continue
 
+            wait_start = time.monotonic()
+            next_intended_deadline = wait_start + wait_s
             if self.request_arrived:
                 try:
                     await asyncio.wait_for(self.request_arrived.wait(), timeout=wait_s)
+                    next_wake_reason = "arrival"
                 except asyncio.TimeoutError:
-                    pass
+                    next_wake_reason = "timeout"
                 finally:
                     self.request_arrived.clear()
             else:
                 await asyncio.sleep(wait_s)
+                next_wake_reason = "timeout"
         logger.info("Processing loop stopped.")
 
     def _update_throughput_metrics(self):

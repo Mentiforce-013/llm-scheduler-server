@@ -40,8 +40,8 @@ class NaiveScheduler(BaseScheduler):
             return self._form_batch(self.max_batch_size)
 
         # Check if the batch is ready based on timeout
-        first_request_time = self.queue[0].arrival_time
-        if time.time() - first_request_time >= self.batch_timeout:
+        first_request_time_monotonic = self.queue[0].arrival_time_monotonic
+        if time.monotonic() - first_request_time_monotonic >= self.batch_timeout:
             return self._form_batch(len(self.queue))
 
         return [], 0
@@ -60,8 +60,8 @@ class NaiveScheduler(BaseScheduler):
         if len(self.queue) >= self.max_batch_size:
             return 0.0
 
-        first_request_time = self.queue[0].arrival_time
-        remaining = self.batch_timeout - (time.time() - first_request_time)
+        first_request_time_monotonic = self.queue[0].arrival_time_monotonic
+        remaining = self.batch_timeout - (time.monotonic() - first_request_time_monotonic)
         return max(0.0, remaining)
 
     def _form_batch(self, size: int) -> Tuple[List[Request], int]:

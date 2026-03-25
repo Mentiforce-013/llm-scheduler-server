@@ -87,10 +87,10 @@ class TestNaiveScheduler(unittest.TestCase):
     def test_next_check_delay_tracks_timeout_remaining(self):
         """Delay is the remaining timeout until oldest request reaches deadline."""
         request = Request({"prompt": "test"})
-        request.arrival_time = 100.0
+        request.arrival_time_monotonic = 100.0
         self.scheduler.add_request(request)
 
-        with patch("batching_scheduler.schedulers.naive.time.time", return_value=100.04):
+        with patch("batching_scheduler.schedulers.naive.time.monotonic", return_value=100.04):
             delay = self.scheduler.next_check_delay_s()
 
         self.assertIsNotNone(delay)
