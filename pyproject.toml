@@ -23,6 +23,7 @@ dependencies = [
     "pydantic-settings",
     "transformers",
     "torch",
+    "vllm",
     "accelerate",
     "python-json-logger",
     "prometheus-client",
