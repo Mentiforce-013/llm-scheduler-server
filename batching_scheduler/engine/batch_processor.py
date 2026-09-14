@@ -1,10 +1,10 @@
 import time
-import threading
 import torch
 from typing import List, Dict, Any
-from transformers import PreTrainedModel, PreTrainedTokenizer, TextIteratorStreamer
+from transformers import PreTrainedModel, PreTrainedTokenizer
 
 from batching_scheduler.engine.model_manager import ModelManager
+from batching_scheduler.engine.batch_streamer import BatchTextStreamer
 from batching_scheduler.server.request import Request
 from batching_scheduler.utils import metrics
 
@@ -23,6 +23,9 @@ class BatchProcessor:
         self.tokenizer: PreTrainedTokenizer = model_manager.get_tokenizer()
         self.device = self.model.device
         self.model_name = self.model.name_or_path
+
+        # Decoder-only generation requires left padding for unequal prompt lengths.
+        self.tokenizer.padding_side = "left"
 
         # Ensure tokenizer has a padding token
         if self.tokenizer.pad_token is None:
@@ -129,115 +132,102 @@ class BatchProcessor:
         return results
 
     def _process_batch_streaming(self, batch: List[Request]) -> List[Dict[str, Any]]:
-        """
-        Streaming generation path.
+        """Static batched generation with per-row streaming.
 
-        Uses per-request text streamers so responses are emitted as text arrives.
-        This favors stream correctness over batched throughput.
+        Preserve FCFS order by splitting only at changes in max_tokens.
+        Equal-limit requests (including benchmark traffic) share one model call.
+        The caller already runs this method in a worker thread.
         """
-        results: List[Dict[str, Any]] = []
+        from itertools import groupby
 
-        for request in batch:
-            if request.cancelled:
-                request.set_error(RuntimeError("Request cancelled by client"))
-                request.emit_error("Request cancelled by client")
+        results: List[Dict[str, Any]] = [{} for _ in batch]
+
+        def fail(request, error):
+            # Async completion events are signalled by the server's event loop.
+            request.error = error
+            if request.stream:
+                request.emit_error(str(error))
                 request.emit_done()
+
+        active = []
+        for index, request in enumerate(batch):
+            if request.cancelled:
+                fail(request, RuntimeError("Request cancelled by client"))
                 continue
-
             try:
-                prompt = request.request_data.get("prompt", "")
-                max_new_tokens = int(request.request_data.get("max_tokens", 50))
+                limit = int(request.request_data.get("max_tokens", 50))
+                if limit <= 0:
+                    raise ValueError("max_tokens must be positive")
+                active.append((index, request, limit))
+            except (TypeError, ValueError) as error:
+                fail(request, error)
 
+        for limit, members in groupby(active, key=lambda item: item[2]):
+            group = list(members)
+            requests = [item[1] for item in group]
+            try:
                 encoded = self.tokenizer(
-                    prompt,
+                    [request.request_data.get("prompt", "") for request in requests],
                     return_tensors="pt",
+                    padding=True,
                     truncation=True,
                     max_length=512,
                 )
-                encoded = {k: v.to(self.device) for k, v in encoded.items()}
+                for request, mask in zip(requests, encoded["attention_mask"]):
+                    request.input_tokens = int(mask.sum().item())
+                    metrics.TOKENS_PROCESSED.labels(type="input").inc(request.input_tokens)
+                encoded = {key: value.to(self.device) for key, value in encoded.items()}
 
-                request.input_tokens = int(encoded["input_ids"].shape[-1])
-                metrics.TOKENS_PROCESSED.labels(type="input").inc(request.input_tokens)
-
-                streamer = TextIteratorStreamer(
-                    self.tokenizer,
-                    skip_prompt=True,
-                    skip_special_tokens=True,
-                )
-
+                eos_token_id = self.model.generation_config.eos_token_id
+                streamer = BatchTextStreamer(self.tokenizer, requests, eos_token_id)
                 generation_start_time = time.time()
-                generation_kwargs = {
-                    **encoded,
-                    "max_new_tokens": max_new_tokens,
-                    "pad_token_id": self.tokenizer.pad_token_id,
-                    "streamer": streamer,
-                }
+                with torch.inference_mode():
+                    self.model.generate(
+                        **encoded,
+                        max_new_tokens=limit,
+                        pad_token_id=self.tokenizer.pad_token_id,
+                        eos_token_id=eos_token_id,
+                        num_beams=1,
+                        num_return_sequences=1,
+                        do_sample=False,
+                        streamer=streamer,
+                    )
+                streamer.end()
 
-                # Run generation in a background thread so we can consume stream deltas.
-                thread = threading.Thread(
-                    target=self.model.generate,
-                    kwargs=generation_kwargs,
-                    daemon=True,
-                )
-                thread.start()
-
-                chunks: List[str] = []
-                completion_tokens = 0
-
-                for chunk in streamer:
+                for row, (index, request, _) in enumerate(group):
                     if request.cancelled:
-                        break
-                    if not chunk:
+                        fail(request, RuntimeError("Request cancelled by client"))
                         continue
-
-                    now = time.time()
-                    if request.first_token_time is None:
-                        request.first_token_time = now
-                        metrics.TTFT.observe(request.first_token_time - request.arrival_time)
-
-                    chunks.append(chunk)
-                    request.emit_delta(chunk)
-
-                    token_ids = self.tokenizer.encode(chunk, add_special_tokens=False)
-                    completion_tokens += len(token_ids)
-
-                thread.join(timeout=5.0)
-
-                request.completion_time = time.time()
-                request.output_tokens = completion_tokens
-                metrics.TOKENS_PROCESSED.labels(type="output").inc(completion_tokens)
-
-                if completion_tokens > 1 and request.first_token_time is not None:
-                    generation_duration = request.completion_time - request.first_token_time
-                    metrics.TPOT.observe(generation_duration / (completion_tokens - 1))
-
-                output_text = "".join(chunks)
-                usage = {
-                    "prompt_tokens": request.input_tokens,
-                    "completion_tokens": completion_tokens,
-                    "total_tokens": request.input_tokens + completion_tokens,
-                }
-
-                request.emit_final(usage)
-                request.emit_done()
-
-                result = {
-                    "id": f"cmpl-{request.request_id}",
-                    "object": "text_completion",
-                    "created": int(generation_start_time),
-                    "model": self.model_name,
-                    "choices": [{
-                        "text": output_text,
-                        "index": 0,
-                        "finish_reason": "stop",
-                    }],
-                    "usage": usage,
-                }
-                request.set_result(result)
-                results.append(result)
-            except Exception as e:
-                request.set_error(e)
-                request.emit_error(str(e))
-                request.emit_done()
+                    if request.completion_time is None:
+                        request.completion_time = time.time()
+                    metrics.TOKENS_PROCESSED.labels(type="output").inc(request.output_tokens)
+                    if request.output_tokens > 1 and request.first_token_time is not None:
+                        metrics.TPOT.observe(
+                            (request.completion_time - request.first_token_time)
+                            / (request.output_tokens - 1)
+                        )
+                    usage = {
+                        "prompt_tokens": request.input_tokens,
+                        "completion_tokens": request.output_tokens,
+                        "total_tokens": request.input_tokens + request.output_tokens,
+                    }
+                    results[index] = {
+                        "id": f"cmpl-{request.request_id}",
+                        "object": "text_completion",
+                        "created": int(generation_start_time),
+                        "model": self.model_name,
+                        "choices": [{
+                            "text": "".join(streamer.rows[row].chunks),
+                            "index": 0,
+                            "finish_reason": "stop" if streamer.finished[row] else "length",
+                        }],
+                        "usage": usage,
+                    }
+                    if request.stream:
+                        request.emit_final(usage)
+                        request.emit_done()
+            except Exception as error:
+                for request in requests:
+                    fail(request, error)
 
         return results

@@ -161,6 +161,9 @@ class BatchingServer:
                         results = await asyncio.to_thread(self.batch_processor.process_batch, batch)
                         # Set the result for each request in the batch
                         for request, result in zip(batch, results):
+                            if request.error is not None:
+                                request.set_error(request.error)
+                                continue
                             request.set_result(result)
 
                             # Accumulate tokens for throughput calculation
