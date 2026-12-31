@@ -1,5 +1,4 @@
 import asyncio
-import queue
 import time
 import uuid
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ class StreamEvent:
     usage: Optional[Dict[str, int]] = None
     error: Optional[str] = None
     created: Optional[int] = None
+    finish_reason: Optional[str] = None
 
 
 class Request:
@@ -32,7 +32,13 @@ class Request:
         self.completion_event: asyncio.Event = asyncio.Event()
         self.result: Optional[Dict[str, Any]] = None
         self.error: Optional[Exception] = None
-        self.stream_queue: queue.Queue[StreamEvent] = queue.Queue()
+        self.released_at: Optional[float] = None
+        self.stream_queue: asyncio.Queue[StreamEvent] = asyncio.Queue()
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            # Direct CPU checks run synchronously without an HTTP event loop.
+            self._loop = None
         
         # Token-level metrics
         self.first_token_time: Optional[float] = None
@@ -54,18 +60,23 @@ class Request:
         """Waits until the request has been processed and a result is set."""
         await self.completion_event.wait()
 
-    def emit_delta(self, text: str):
-        """Pushes a token/text delta into the stream queue."""
-        self.stream_queue.put(StreamEvent(kind="delta", text=text, created=int(time.time())))
+    def _emit(self, event: StreamEvent):
+        # Model generation runs in a worker. Wake the event loop directly so
+        # waiting clients never compete with inference for executor threads.
+        if self._loop is None:
+            self.stream_queue.put_nowait(event)
+        else:
+            self._loop.call_soon_threadsafe(self.stream_queue.put_nowait, event)
 
-    def emit_final(self, usage: Dict[str, int]):
-        """Pushes a terminal chunk (with usage) into the stream queue."""
-        self.stream_queue.put(StreamEvent(kind="final", usage=usage, created=int(time.time())))
+    def emit_delta(self, text: str):
+        self._emit(StreamEvent(kind="delta", text=text, created=int(time.time())))
+
+    def emit_final(self, usage: Dict[str, int], finish_reason: str = "stop"):
+        self._emit(StreamEvent(kind="final", usage=usage, finish_reason=finish_reason,
+                               created=int(time.time())))
 
     def emit_error(self, error_message: str):
-        """Pushes an error event into the stream queue."""
-        self.stream_queue.put(StreamEvent(kind="error", error=error_message, created=int(time.time())))
+        self._emit(StreamEvent(kind="error", error=error_message, created=int(time.time())))
 
     def emit_done(self):
-        """Signals stream termination."""
-        self.stream_queue.put(StreamEvent(kind="done", created=int(time.time())))
+        self._emit(StreamEvent(kind="done", created=int(time.time())))

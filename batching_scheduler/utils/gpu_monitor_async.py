@@ -106,6 +106,8 @@ class AsyncGPUMonitor:
 
         Thread-safety: Safe to call multiple times (idempotent).
         """
+        metrics.GPU_MEMORY_AVAILABLE.set(0)
+        metrics.GPU_UTILIZATION_AVAILABLE.set(0)
         if not self.cuda_available:
             logger.info("GPU monitoring disabled (CPU mode or CUDA unavailable)")
             return
@@ -201,6 +203,7 @@ class AsyncGPUMonitor:
                 reserved_mb = reserved / (1024 ** 2)
                 metrics.GPU_MEMORY_ALLOCATED_MB.set(allocated_mb)
                 metrics.GPU_MEMORY_RESERVED_MB.set(reserved_mb)
+                metrics.GPU_MEMORY_AVAILABLE.set(1)
 
                 # Collect GPU utilization if pynvml is available
                 utilization_percent = None
@@ -209,7 +212,9 @@ class AsyncGPUMonitor:
                         util_rates = pynvml.nvmlDeviceGetUtilizationRates(self._nvml_handle)
                         utilization_percent = util_rates.gpu
                         metrics.GPU_UTILIZATION_PERCENT.set(utilization_percent)
+                        metrics.GPU_UTILIZATION_AVAILABLE.set(1)
                     except Exception as e:
+                        metrics.GPU_UTILIZATION_AVAILABLE.set(0)
                         logger.warning(f"Failed to get GPU utilization: {e}")
 
                 logger.debug(
@@ -219,11 +224,15 @@ class AsyncGPUMonitor:
                 )
 
             except RuntimeError as e:
+                metrics.GPU_MEMORY_AVAILABLE.set(0)
+                metrics.GPU_UTILIZATION_AVAILABLE.set(0)
                 # CUDA errors (device not available, OOM, etc.)
                 logger.error(f"CUDA error in GPU monitoring loop: {e}")
                 # Continue running - might be transient
 
             except Exception as e:
+                metrics.GPU_MEMORY_AVAILABLE.set(0)
+                metrics.GPU_UTILIZATION_AVAILABLE.set(0)
                 # Unexpected errors
                 logger.error(f"Unexpected error in GPU monitoring loop: {e}", exc_info=True)
                 # Continue running - don't let one error kill monitoring

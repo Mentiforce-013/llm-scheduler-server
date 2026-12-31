@@ -1,523 +1,67 @@
-# Batching Scheduler Server
+# Streaming LLM inference with static batching
 
-A Python batching scheduler server for machine learning inference research.
+When a scheduler releases two prompts together, how many times does the model run? This FastAPI server records both the scheduler decision and the input tensor size at each Transformers `generate()` call. You can compare fixed and queue-aware scheduling on the same model, or use a separate vLLM process as a whole-system reference.
 
-## Overview
+[Project and experiment guide](https://github.com/infinitedive/LLMQueueBenchmark) · [Benchmark client](https://github.com/Mentiforce-013/llm-benchmark-client) · [Architecture](ARCHITECTURE_DIAGRAM.md) · [Streaming design](docs/streaming-batching-patch.md) · [Monitoring and operations](docs/operations.md)
 
-This repo is the server component of a batching scheduler benchmarking tool.
+## What gets batched?
 
-The system consists of two main components:
-- **llm-scheduler-server**: Multi-mode inference server with comprehensive monitoring
-- **llm-benchmark-client**: Benchmark harness for load testing and performance analysis
+Both policies preserve arrival order. The server wakes on new work or a deadline chosen by the scheduler.
 
-The architecture follows a clean client-server separation where the client handles workload generation, request patterns, and result analysis, while the server focuses on request processing, batching, and inference execution.
+| Policy | When a batch is ready | Useful experiment |
+|---|---|---|
+| [Naive](batching_scheduler/schedulers/naive.py) | The queue reaches a fixed size or the oldest request reaches a fixed timeout. | Sweep the timeout with a fixed size limit. |
+| [Dynamic](batching_scheduler/schedulers/dynamic.py) | Queue depth selects one of three size and timeout pairs. The oldest request also has a wait threshold. | Measure how often each release reason occurs as load rises. |
 
-## Features
+The [executor](batching_scheduler/engine/batch_processor.py) groups consecutive prompts with equal output limits and special-token settings. It left-pads their inputs, generates one tensor batch and [routes each token row](batching_scheduler/engine/batch_streamer.py) to the correct response. New arrivals wait for the active batch to finish. A scheduler deadline cannot interrupt active generation.
 
-- **Multi-Mode Server Architecture**: Supports two runtime paths:
-  - **Custom BatchingServer**: Full control over scheduling and batching logic
-  - **vLLM Runtime (Spawned)**: Managed vLLM subprocess with proxy forwarding
-- **vLLM-Compatible API**: FastAPI-based server with OpenAI-compatible endpoints
-- **Extensible Scheduler System**: Easily add new scheduling algorithms (currently naive FIFO and dynamic queue length + timeout heuristic)
-- **Hugging Face Integration**: Load and serve any model 
+| One scheduler release | Input rows per model call | Calls |
+|---|---|---:|
+| Two requests, both with `max_tokens=3` | 2 | 1 |
+| Three requests with limits 1, 2, 1 | 1, 1, 1 | 3 |
 
-## Getting Started
+These examples are covered by [CPU regression tests](tests/test_batch_streaming.py). The [timing tests](tests/test_server_timing.py) exercise scheduler wakeups.
 
-### Installation
+## Check batching on CPU
 
-1. Open the repository root:
-   ```bash
-   cd llm-scheduler-server
-   ```
+From the repository root, use Python 3.10+ in a dedicated environment. The tests include a tiny, randomly initialized GPT-2 model and require no model download.
 
-2. Create a virtual environment (recommended):
-
-   **Option A: Using venv**
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-   ```
-
-   **Option B: Using Conda/Miniconda**
-   ```bash
-   conda create -n batching_scheduler python=3.10
-   conda activate batching_scheduler
-   ```
-
-3. Install the dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
-
-4. For development:
-   ```bash
-   pip install -r requirements-dev.txt
-   ```
-
-### Running the Server
-
-The server supports two runtime paths:
-
-**1. Custom BatchingServer (Default)**
 ```bash
-python -m batching_scheduler \
-  --runtime custom \
-  --scheduler naive \
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[test]"
+python -m pytest -q tests/test_batch_streaming.py
+python -m pytest -q
+```
+
+For PowerShell, use `. .\.venv\Scripts\Activate.ps1` to activate the environment. The CPU check has been exercised with PyTorch 2.8.0 and Transformers 4.56.1.
+
+## Running the server
+
+The custom runtime uses CUDA by default. Use `--device cpu` for CPU inference. The model argument accepts a local Transformers directory or a model identifier, which may download weights on first start. Optional extras include `.[gpu]` for NVML telemetry and `.[download]` for environments using `hf_transfer`.
+
+```bash
+python -m batching_scheduler --runtime custom --scheduler naive \
   --model-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
-  --max-batch-size 32 \
-  --batch-timeout 0.1
+  --max-batch-size 32 --batch-timeout 0.1 --host 127.0.0.1 --port 8000
 ```
 
-**2. vLLM Runtime (Auto-start vLLM subprocess)**
-```bash
-python -m batching_scheduler \
-  --runtime vllm \
-  --model-name TinyLlama/TinyLlama-1.1B-Chat-v1.0 \
-  --vllm-host 127.0.0.1 \
-  --vllm-port 8001 \
-  --vllm-launch-arg=--dtype \
-  --vllm-launch-arg=bfloat16
-```
-
-## Architecture
-
-The batching scheduler follows a modular architecture with clear separation of concerns and supports multiple deployment modes:
-
-### Multi-Mode Server Architecture
-
-**1. Custom BatchingServer Mode**
-- **Server Layer** (`batching_scheduler/server/`): FastAPI-based HTTP server with custom scheduling
-- **Scheduler Layer** (`batching_scheduler/schedulers/`): Pluggable scheduling algorithms (currently supports naive FCFS)
-- **Engine Layer** (`batching_scheduler/engine/`): Model management and batch processing logic
-- **Utils Layer** (`batching_scheduler/utils/`): Configuration, logging, metrics, and GPU monitoring
-
-**2. vLLM Runtime**
-- **Proxy Layer**: HTTP proxy forwarding to external vLLM server
-- **Spawn Manager**: Automatic vLLM subprocess management
-- **Metrics Correlation**: Application-level metrics with vLLM server integration
-
-### Request Flow
-- **Custom Mode**: `HTTP POST → Request Object → Scheduler Queue → Batch Formation → Model Inference → Response`
-- **vLLM Runtime**: `HTTP POST → Proxy Forwarding → Spawned vLLM → Streaming Response`
-
-### Available Metrics
-
-#### Request-Level Metrics
-- `batching_scheduler_requests_in_flight` (Gauge) - Number of requests currently being processed or queued
-- `batching_scheduler_requests_total` (Counter) - Total requests processed, labeled by status (success/error)
-- `batching_scheduler_request_latency_seconds` (Histogram) - End-to-end request processing latency
-
-#### Batch-Level Metrics
-- `batching_scheduler_batch_size` (Histogram) - Number of requests per batch
-- `batching_scheduler_batch_processing_latency_seconds` (Histogram) - Batch processing duration
-
-#### Scheduler Metrics
-- `batching_scheduler_queue_length` (Gauge) - Current queue depth
-
-#### Token-Level Metrics
-- `batching_scheduler_time_to_first_token_seconds` (Histogram) - **TTFT**: Time from request arrival to first token generation
-- `batching_scheduler_time_per_output_token_seconds` (Histogram) - **TPOT**: Average time per output token
-- `batching_scheduler_tokens_total` (Counter) - Total tokens processed, labeled by type (input/output)
-- `batching_scheduler_token_throughput_per_second` (Gauge) - Current token processing rate, labeled by type
-
-#### GPU Memory Metrics (CUDA only)
-- `batching_scheduler_gpu_memory_allocated_bytes` (Gauge) - Current GPU memory allocated by PyTorch
-- `batching_scheduler_gpu_memory_reserved_bytes` (Gauge) - Current GPU memory reserved by PyTorch
-- `batching_scheduler_gpu_memory_peak_bytes` (Gauge) - Peak GPU memory allocated since server start
-
-### Example Prometheus Queries
-
-```promql
-# Average TTFT over last 5 minutes
-rate(batching_scheduler_time_to_first_token_seconds_sum[5m]) / rate(batching_scheduler_time_to_first_token_seconds_count[5m])
-
-# Token throughput (tokens/sec)
-batching_scheduler_token_throughput_per_second{type="output"}
-
-# GPU memory utilization percentage (assuming 16GB GPU)
-(batching_scheduler_gpu_memory_allocated_bytes / (16 * 1024^3)) * 100
-
-# Request success rate
-rate(batching_scheduler_requests_total{status="success"}[5m]) / rate(batching_scheduler_requests_total[5m])
-
-# P95 batch processing latency
-histogram_quantile(0.95, rate(batching_scheduler_batch_processing_latency_seconds_bucket[5m]))
-```
-
-### Accessing Metrics
+In another terminal, verify the active model and policy, then send a streaming request.
 
 ```bash
-# Prometheus text format (for Prometheus scraping)
-curl http://localhost:8000/metrics
-
-# JSON format (for programmatic access)
-curl http://localhost:8000/metrics/json
-
-# CSV format (for spreadsheets and data analysis)
-curl http://localhost:8000/metrics/csv > metrics.csv
-
-# Summary format (aggregated key stats)
-curl http://localhost:8000/metrics/summary
-
-# Health check
-curl http://localhost:8000/health
-```
-
-**Metrics Export Formats:**
-
-- **`/metrics`** - Prometheus text format (default for monitoring)
-- **`/metrics/json`** - Structured JSON with all metrics grouped by name
-- **`/metrics/csv`** - CSV export with headers for Excel/analysis tools
-- **`/metrics/summary`** - Simplified JSON with key aggregated statistics
-- **`/metrics/throughput-latency`** - Correlated throughput & latency data for performance curves
-- **`/metrics/history`** - Time-series metrics history with configurable time windows
-
-### GPU Monitoring Architecture
-
-The server uses a **three-tier approach** to metrics collection, designed to minimize impact on inference performance:
-
-#### Tier 1: Application Metrics (In-Process) ✅
-
-Collected directly in the inference server's critical path:
-- Request latency, TTFT, TPOT
-- Throughput (requests/sec, tokens/sec)
-- Batch sizes, queue length
-- Token counts
-
-**Why in-process**: These metrics require application context (request IDs, batch timing) only available in the server.
-
-**Performance**: ~50-200 nanoseconds per metric update (negligible overhead)
-
-**Exposed**: `http://localhost:8000/metrics`
-
-#### Tier 2: PyTorch GPU Memory (Background Thread) ⚠️
-
-Lightweight GPU memory stats collected in a separate thread:
-- `torch.cuda.memory_allocated()`
-- `torch.cuda.memory_reserved()`
-- `torch.cuda.max_memory_allocated()`
-
-**Why background thread**: These calls can block for 100-500μs. Running in a separate thread prevents blocking the main event loop.
-
-**Configuration**:
-```bash
-# Adjust polling interval (default: 1.0 second)
-export BATCHING_GPU_MONITORING_INTERVAL=2.0
-```
-
-**Performance**: Zero impact on critical path (runs in parallel)
-
-**Exposed**: `http://localhost:8000/metrics` (same endpoint, joined with app metrics)
-
-#### Tier 3: Comprehensive GPU Metrics (Sidecar) 🎯
-
-For production deployments, use **NVIDIA DCGM Exporter** as a sidecar container:
-
-**Metrics provided**:
-- GPU utilization (SM, memory, tensor cores)
-- Power consumption and temperature
-- Memory bandwidth utilization
-- PCIe/NVLink throughput
-- ECC errors and XID errors
-- Clock frequencies
-
-**Deployment**: See [Docker Compose Example](#docker-compose-deployment)
-
-**Exposed**: `http://localhost:9400/metrics` (separate endpoint)
-
-**Why sidecar**: DCGM provides production-grade GPU telemetry without modifying application code.
-
-#### Joining App-Level and GPU-Level Metrics
-
-Use Prometheus to correlate metrics across tiers:
-
-```promql
-# P95 request latency correlated with GPU utilization
-histogram_quantile(0.95, rate(batching_scheduler_request_latency_seconds_bucket[1m]))
-and on(instance)
-DCGM_FI_DEV_GPU_UTIL
-
-# Token throughput vs GPU memory usage
-rate(batching_scheduler_tokens_total{type="output"}[1m])
-and on(instance)
-(DCGM_FI_DEV_FB_USED / DCGM_FI_DEV_FB_FREE * 100)
-
-# Batch size vs GPU power consumption
-avg_over_time(batching_scheduler_batch_size_sum[1m])
-and on(instance)
-DCGM_FI_DEV_POWER_USAGE
-```
-
-### Time-Series Metrics History
-
-The server provides event-driven metrics history collection with the `/metrics/history` endpoint:
-
-```bash
-# Get last 5 minutes of history
-curl "http://localhost:8000/metrics/history?window=300"
-
-# Get all available history
-curl "http://localhost:8000/metrics/history"
-```
-
-**Response format**:
-```json
-{
-  "data_points": [
-    {
-      "timestamp": 1728198765.123,
-      "throughput": {
-        "tokens_per_second_input": 120,
-        "tokens_per_second_output": 150,
-        "requests_in_flight": 3
-      },
-      "latency": {
-        "request": {"count": 42, "sum": 18.9, "average": 0.45},
-        "ttft": {"count": 42, "sum": 5.04, "average": 0.12},
-        "tpot": {"count": 42, "sum": 0.42, "average": 0.01}
-      },
-      "percentiles": {
-        "request_latency": {"p50": 0.42, "p95": 0.65, "p99": 0.92},
-        "ttft": {"p50": 0.11, "p95": 0.15, "p99": 0.18},
-        "tpot": {"p50": 0.009, "p95": 0.012, "p99": 0.015}
-      },
-      "metadata": {
-        "queue_length": 2,
-        "batch_size_avg": 4.2
-      },
-      "collection_trigger": "batch_completion"
-    }
-  ],
-  "count": 1000,
-  "buffer_size": 1000,
-  "buffer_max_size": 1000
-}
-```
-
-**Collection strategy**: Hybrid event-driven + timeout
-- Collects immediately after batch processing (low latency)
-- Falls back to timeout if idle (captures zero throughput periods)
-- Configurable buffer size and collection interval
-
-**Configuration**:
-```bash
-export BATCHING_METRICS_HISTORY_ENABLED=true      # Enable/disable
-export BATCHING_METRICS_HISTORY_SIZE=1000         # Max data points
-export BATCHING_METRICS_HISTORY_INTERVAL=5.0      # Max seconds between collections
-```
-
-### Docker Compose Deployment
-
-Deploy the complete monitoring stack with Docker Compose:
-
-```bash
-# Start all services (server + DCGM + Prometheus + Grafana)
-docker-compose up -d
-
-# Check status
-docker-compose ps
-
-# View logs
-docker-compose logs -f llm-server
-docker-compose logs -f dcgm-exporter
-
-# Access services
-# - LLM Server: http://localhost:8000
-# - Prometheus: http://localhost:9090
-# - Grafana: http://localhost:3000 (admin/admin)
-# - DCGM Exporter: http://localhost:9400/metrics
-
-# Stop all services
-docker-compose down
-```
-
-**Services included**:
-1. **llm-server** - Main inference server (port 8000)
-2. **dcgm-exporter** - NVIDIA GPU metrics (port 9400)
-3. **prometheus** - Metrics aggregation (port 9090)
-4. **grafana** - Visualization dashboards (port 3000)
-
-**Prometheus configuration** (`prometheus.yml`):
-```yaml
-scrape_configs:
-  # Application-level metrics
-  - job_name: 'llm-inference-app'
-    static_configs:
-      - targets: ['llm-server:8000']
-        labels:
-          service: 'llm-inference'
-          tier: 'application'
-
-  # GPU-level metrics
-  - job_name: 'llm-inference-gpu'
-    static_configs:
-      - targets: ['dcgm-exporter:9400']
-        labels:
-          service: 'llm-inference'
-          tier: 'infrastructure'
-```
-
-### Plotting Throughput-Latency Curves
-
-To generate throughput vs. latency performance curves:
-
-```python
-import requests
-import time
-import matplotlib.pyplot as plt
-
-# Collect data points under different loads
-data_points = []
-
-for duration in range(60):  # Collect for 60 seconds
-    response = requests.get('http://localhost:8000/metrics/throughput-latency')
-    data = response.json()
-
-    data_points.append({
-        'throughput': data['throughput']['tokens_per_second_output'],
-        'latency_p50': data['percentiles']['request_latency']['p50'],
-        'latency_p95': data['percentiles']['request_latency']['p95'],
-        'latency_p99': data['percentiles']['request_latency']['p99'],
-        'ttft_p95': data['percentiles']['ttft']['p95'],
-        'queue_length': data['metadata']['queue_length']
-    })
-    time.sleep(1)
-
-# Plot throughput vs latency
-throughputs = [d['throughput'] for d in data_points]
-latencies_p95 = [d['latency_p95'] for d in data_points]
-
-plt.figure(figsize=(10, 6))
-plt.scatter(throughputs, latencies_p95)
-plt.xlabel('Throughput (tokens/sec)')
-plt.ylabel('P95 Latency (seconds)')
-plt.title('Throughput vs. P95 Latency')
-plt.grid(True)
-plt.show()
-```
-
-**Key metrics for performance analysis:**
-- **X-axis (Throughput)**: `throughput.tokens_per_second_output`
-- **Y-axis (Latency)**: `percentiles.request_latency.p50/p95/p99`
-- **Additional dimensions**: TTFT, TPOT, queue length
-
-### Grafana Dashboard
-
-Consider monitoring these key metrics in your dashboard:
-- **Latency Panel**: TTFT (p50, p95, p99), TPOT, Request Latency
-- **Throughput Panel**: Requests/sec, Input tokens/sec, Output tokens/sec
-- **Resource Panel**: GPU Memory (allocated, reserved, peak), Queue Length
-- **Reliability Panel**: Success rate, Error rate, Requests in flight
-
-## Usage
-
-### Server Modes Overview
-
-Choose the appropriate runtime based on your requirements:
-
-- **Custom BatchingServer**: Full control over scheduling, batching policies, and model management
-- **vLLM Runtime (Spawned)**: Automatic vLLM server management with integrated monitoring
-
-### Making Inference Requests
-
-Send POST requests to `/v1/completions` with an OpenAI-compatible format:
-
-```bash
-curl -X POST http://localhost:8000/v1/completions \
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/v1/models
+curl -N http://127.0.0.1:8000/v1/completions \
   -H "Content-Type: application/json" \
-  -d '{
-    "prompt": "Once upon a time",
-    "max_tokens": 128,
-    "stream": true
-  }'
+  -d '{"prompt":"The capital of France is","max_tokens":16,"stream":true}'
 ```
 
-**Response format (non-streaming):**
-```json
-{
-  "choices": [{
-    "text": "in a faraway land...",
-    "finish_reason": "stop"
-  }]
-}
-```
+Expect text events, a final chunk with token counts and a finish reason, then `data: [DONE]`. Set `stream` to `false` for a single JSON response. The custom interface supports one text prompt per request, greedy decoding and a 512-token input limit. Its tokenizer records truncations in Prometheus. Pin both `--model-revision` and `--tokenizer-revision` when comparing runs.
 
-**Response format (streaming):**
-```
-data: {"choices": [{"text": " in", "finish_reason": null}]}
-data: {"choices": [{"text": " a", "finish_reason": null}]}
-data: {"choices": [{"text": " faraway", "finish_reason": null}]}
-data: [DONE]
-```
+## Verify inputs before comparing schedulers
 
-## Development
+The benchmark client renders chat templates once. For preformatted prompts, send `"add_special_tokens": false` to avoid adding another beginning-of-sequence token. Raw text defaults to `true`. Custom decoding accepts `temperature=0` or an omitted temperature. A nonzero temperature is rejected. A model can immediately emit EOS and finish with one generated ID and no visible text. The benchmark treats this as a failed request.
 
-### IDE Setup
+`POST /v1/tokenize` accepts the same text prompt and special-token flag. It returns `tokens` and `count` before truncation. The managed vLLM gateway forwards this check to its child’s `/tokenize` endpoint and forwards completion settings unchanged. The [client preflight](https://github.com/Mentiforce-013/llm-benchmark-client/pull/3) compares input IDs and checks each response before the timed sweep.
 
-This project includes VS Code configuration for an optimal development experience:
-
-**Recommended Extensions** (auto-suggested when you open the project):
-- **Python** - Core Python support
-- **Pylance** - Fast, feature-rich language server
-- **Black Formatter** - Code formatting
-- **Ruff** - Fast Python linter
-- **Thunder Client / REST Client** - API testing
-- **GitLens** - Enhanced Git integration
-
-Install all recommended extensions:
-```bash
-# VS Code will prompt you, or open the Extensions panel and search for "@recommended"
-```
-
-**Pre-configured Features:**
-- Auto-formatting on save (Black, 88 char line length)
-- Import sorting (isort, Black-compatible)
-- Type checking (Pylance, basic mode)
-- Test discovery and execution
-- Debug configurations for server and tests
-- Custom tasks (test, lint, format)
-
-### Running Tests
-
-```bash
-# Run all tests
-python -m pytest tests/ -v
-
-# Run with coverage
-python -m pytest tests/ --cov=batching_scheduler --cov-report=html
-
-# Run specific test file
-python -m pytest tests/test_metrics.py -v
-
-# Run tests in VS Code: Use Testing panel or Ctrl+Shift+P → "Test: Run All Tests"
-```
-
-### Code Quality
-
-```bash
-# Format code
-black batching_scheduler/ tests/
-
-# Sort imports
-isort batching_scheduler/ tests/
-
-# Lint
-ruff check batching_scheduler/ tests/
-
-# Type check
-mypy batching_scheduler/
-
-# Run all quality checks (via VS Code task)
-# Ctrl+Shift+P → "Tasks: Run Task" → "Full Quality Check"
-```
-
-### Debugging
-
-VS Code launch configurations are included:
-- **Python: FastAPI Server** - Debug the server with breakpoints
-- **Python: Current File** - Debug the currently open Python file
-- **Python: Pytest Current File** - Debug tests in the current file
-- **Python: All Tests** - Debug all tests
-
-Press `F5` or use the Debug panel.
-
+For an A/B test, restart with `--scheduler dynamic`, keep the model and load trace fixed and compare [queue time, model batch sizes and request latency](docs/operations.md#reading-the-metrics). For the [optional vLLM runtime](docs/operations.md#vllm-runtime), install `.[vllm]` in a compatible environment.
