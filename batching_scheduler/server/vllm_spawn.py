@@ -2,7 +2,7 @@ import asyncio
 import contextlib
 import logging
 import os
-import shlex
+from importlib.util import find_spec
 import signal
 import sys
 from asyncio.subprocess import Process
@@ -28,6 +28,8 @@ class VLLMSubprocessManager:
         self.process: Optional[Process] = None
 
     async def start(self):
+        if find_spec("vllm") is None:
+            raise RuntimeError("Install the optional vLLM runtime with pip install -e '.[vllm]'")
         cmd = [
             sys.executable,
             "-m",

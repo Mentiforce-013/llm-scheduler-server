@@ -38,7 +38,7 @@ class ModelManager:
             self.config.model_name,
             revision=self.config.model_revision,
             trust_remote_code=self.config.trust_remote_code,
-            torch_dtype=torch.float16,  # Use float16 for better performance
+            dtype=torch.float32 if self.config.device.startswith("cpu") else torch.float16,
         )
 
         # Move model to the specified device

@@ -52,10 +52,10 @@ class BatchTextStreamer(BaseStreamer):
             request = self.requests[i]
             if self.finished[i] or request.cancelled:
                 continue
-            now = time.time()
+            now = time.monotonic()
             if request.first_token_time is None:
                 request.first_token_time = now
-                metrics.TTFT.observe(now - request.arrival_time)
+                metrics.TTFT.observe(now - request.arrival_time_monotonic)
             request.output_tokens += 1
             request.completion_time = now
             self.rows[i].put(value[i:i + 1])

@@ -1,53 +1,55 @@
+"""Pass JSON and SSE responses through without buffering the upstream body."""
+
 import logging
 
 import httpx
-from fastapi import APIRouter, Request
-from fastapi.responses import StreamingResponse, JSONResponse
+from anyio import CancelScope
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 logger = logging.getLogger(__name__)
 
 
-def create_vllm_proxy_router(base_url: str) -> APIRouter:
-    router = APIRouter()
+class UpstreamResponse(StreamingResponse):
+    """Hold the upstream connection until delivery, failure or cancellation."""
 
-    @router.get("/health")
-    async def health():
-        # Consider vLLM healthy if /v1/models responds
+    def __init__(self, upstream: httpx.Response):
+        self.upstream = upstream
+        # aiter_bytes decodes any compression. Let ASGI handle framing.
+        headers = {
+            k: v for k, v in upstream.headers.items()
+            if k.lower() in {"content-type", "cache-control", "retry-after", "x-request-id"}
+        }
+        super().__init__(upstream.aiter_bytes(), status_code=upstream.status_code, headers=headers)
+
+    async def __call__(self, scope, receive, send):
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.get(f"{base_url}/v1/models")
-            ok = resp.status_code == 200
-            return {"status": "ok" if ok else "degraded", "vllm_status": resp.status_code}
-        except Exception as e:
-            logger.warning("vLLM health check failed: %s", e)
-            return JSONResponse(status_code=503, content={"status": "unavailable", "error": str(e)})
+            await super().__call__(scope, receive, send)
+        finally:
+            # Also runs when the downstream disconnects before the first byte.
+            with CancelScope(shield=True):
+                await self.upstream.aclose()
 
-    @router.api_route("/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
-    async def proxy(request: Request, path: str):
-        target = f"{base_url}/v1/{path}"
-        method = request.method
-        headers = dict(request.headers)
-        # Remove host header to avoid mismatches
-        headers.pop("host", None)
 
-        async with httpx.AsyncClient(timeout=None) as client:
-            if method in ("GET", "DELETE"):
-                req = client.build_request(method, target, headers=headers, params=dict(request.query_params))
-                r = await client.send(req, stream=True)
-            else:
-                body = await request.body()
-                req = client.build_request(method, target, headers=headers, content=body)
-                r = await client.send(req, stream=True)
+async def forward(request: Request, path: str):
+    client = request.app.state.vllm_http
+    headers = {
+        k: v for k, v in request.headers.items()
+        if k.lower() not in {"host", "connection", "transfer-encoding", "content-length"}
+    }
+    req = client.build_request(
+        request.method, f"/v1/{path}", params=request.query_params.multi_items(),
+        headers=headers, content=await request.body(),
+    )
+    try:
+        response = await client.send(req, stream=True)
+    except httpx.RequestError as exc:
+        logger.warning("Failed to reach vLLM: %s", exc)
+        raise HTTPException(502, "vLLM is unavailable") from exc
+    return UpstreamResponse(response)
 
-            async def iter_bytes():
-                async for chunk in r.aiter_bytes():
-                    yield chunk
 
-            return StreamingResponse(iter_bytes(), status_code=r.status_code, headers={k: v for k, v in r.headers.items() if k.lower() in ("content-type", "cache-control", "transfer-encoding")})
-
+def create_vllm_proxy_router() -> APIRouter:
+    router = APIRouter()
+    router.add_api_route("/v1/{path:path}", forward, methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     return router
-
-
-
-
-

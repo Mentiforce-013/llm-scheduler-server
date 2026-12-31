@@ -19,8 +19,32 @@ REQUEST_LATENCY = Histogram(
 # Batch Metrics
 BATCH_SIZE = Histogram(
     "batching_scheduler_batch_size",
-    "Histogram of the number of requests per batch.",
+    "Requests released together by the scheduler, prior to model grouping.",
     buckets=[1, 2, 4, 8, 16, 32, 64]
+)
+TENSOR_BATCH_SIZE = Histogram(
+    "batching_scheduler_tensor_batch_size",
+    "Input tensor rows per model.generate call.",
+    buckets=[1, 2, 4, 8, 16, 32, 64],
+)
+GENERATE_CALLS_PER_RELEASE = Histogram(
+    "batching_scheduler_generate_calls_per_release",
+    "Model calls made for one scheduler release, including failed calls.",
+    buckets=[0, 1, 2, 4, 8, 16, 32, 64],
+)
+PROMPT_TRUNCATIONS = Counter(
+    "batching_scheduler_prompt_truncations_total",
+    "Prompts truncated to the custom engine input limit.",
+)
+QUEUE_TIME = Histogram(
+    "batching_scheduler_queue_time_seconds",
+    "Admission to scheduler release, per request.",
+    buckets=[0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60],
+)
+SERVICE_TIME = Histogram(
+    "batching_scheduler_service_time_seconds",
+    "Scheduler release to generation group completion, per successful request.",
+    buckets=[0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120],
 )
 BATCH_PROCESSING_LATENCY = Histogram(
     "batching_scheduler_batch_processing_latency_seconds",
@@ -50,7 +74,7 @@ DYNAMIC_RELEASE_REASON = Counter(
 # Token-Level Metrics
 TTFT = Histogram(
     "batching_scheduler_time_to_first_token_seconds",
-    "Time from request arrival to first token generation start.",
+    "Time from request admission to the first generated token callback.",
     buckets=[0.01, 0.05, 0.1, 0.2, 0.5, 1, 2, float("inf")]
 )
 
@@ -70,6 +94,13 @@ TOKEN_THROUGHPUT = Gauge(
     "batching_scheduler_token_throughput_per_second",
     "Current token processing throughput.",
     ["type"]  # "input" or "output"
+)
+
+GPU_MEMORY_AVAILABLE = Gauge(
+    "batching_scheduler_gpu_memory_available", "Whether a CUDA memory sample is available."
+)
+GPU_UTILIZATION_AVAILABLE = Gauge(
+    "batching_scheduler_gpu_utilization_available", "Whether an NVML utilization sample is available."
 )
 
 # GPU Memory Metrics

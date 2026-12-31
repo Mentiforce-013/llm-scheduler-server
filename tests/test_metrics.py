@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from batching_scheduler.utils import metrics
+from batching_scheduler.utils.metrics_exporter import _calculate_percentiles, get_throughput_latency_data
 from batching_scheduler.utils.gpu_monitor import GPUMonitor
 
 
@@ -274,6 +275,25 @@ class TestGPUMonitor(unittest.TestCase):
 
 class TestMetricsIntegration(unittest.TestCase):
     """Integration tests for metrics collection."""
+
+    def test_overflow_bucket_has_no_fabricated_percentile(self):
+        values = _calculate_percentiles({"1.0": 80, "+Inf": 100})
+        self.assertAlmostEqual(values["p50"], 0.625)
+        self.assertIsNone(values["p95"])
+        self.assertIsNone(values["p99"])
+
+    def test_release_and_tensor_averages_are_independent(self):
+        samples = [
+            {"name": f"batching_scheduler_{name}", "labels": {}, "value": value}
+            for name, value in [
+                ("batch_size_sum", 8), ("batch_size_count", 2),
+                ("tensor_batch_size_sum", 8), ("tensor_batch_size_count", 4),
+            ]
+        ]
+        with patch("batching_scheduler.utils.metrics_exporter.get_metric_samples", return_value=samples):
+            data = get_throughput_latency_data()
+        self.assertEqual(data["metadata"]["batch_size_avg"], 4)
+        self.assertEqual(data["metadata"]["tensor_batch_size_avg"], 2)
 
     def test_ttft_metric_observation(self):
         """Observing TTFT histogram should succeed (metric registered and writable)."""

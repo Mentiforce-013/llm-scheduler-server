@@ -7,8 +7,8 @@ for easier consumption by clients and monitoring tools.
 
 import csv
 import io
-import json
-from typing import Dict, List, Any
+import math
+from typing import Dict, List, Any, Optional
 from prometheus_client import REGISTRY
 
 
@@ -151,10 +151,10 @@ def get_summary_stats() -> Dict[str, Any]:
             stats["tokens"][f"throughput_{token_type}"] = value
 
         # GPU metrics
-        elif "gpu_memory_allocated" in name:
+        elif name == "batching_scheduler_gpu_memory_allocated_bytes":
             stats["gpu"]["allocated_bytes"] = value
             stats["gpu"]["allocated_mb"] = value / (1024 ** 2)
-        elif "gpu_memory_reserved" in name:
+        elif name == "batching_scheduler_gpu_memory_reserved_bytes":
             stats["gpu"]["reserved_bytes"] = value
             stats["gpu"]["reserved_mb"] = value / (1024 ** 2)
         elif "gpu_memory_peak" in name:
@@ -197,6 +197,7 @@ def get_throughput_latency_data() -> Dict[str, Any]:
         }
     }
 
+    batch_counts = {}
     # Collect histogram data
     histogram_buckets = {
         "request_latency": {},
@@ -254,9 +255,19 @@ def get_throughput_latency_data() -> Dict[str, Any]:
             elif "_sum" in name:
                 data["latency"]["batch_processing"]["sum"] = value
 
-        # Metadata
+        # Keep scheduler release and model input sizes separate.
+        elif name in {
+            "batching_scheduler_batch_size_sum", "batching_scheduler_batch_size_count",
+            "batching_scheduler_tensor_batch_size_sum", "batching_scheduler_tensor_batch_size_count",
+        }:
+            batch_counts[name] = value
         elif "queue_length" in name:
             data["metadata"]["queue_length"] = value
+
+    for metric in ("batch_size", "tensor_batch_size"):
+        prefix = f"batching_scheduler_{metric}"
+        count = batch_counts.get(f"{prefix}_count", 0)
+        data["metadata"][f"{metric}_avg"] = batch_counts.get(f"{prefix}_sum", 0) / count if count else 0
 
     # Calculate percentiles from histogram buckets
     for metric_name, buckets in histogram_buckets.items():
@@ -273,7 +284,7 @@ def get_throughput_latency_data() -> Dict[str, Any]:
     return data
 
 
-def _calculate_percentiles(buckets: Dict[str, float]) -> Dict[str, float]:
+def _calculate_percentiles(buckets: Dict[str, float]) -> Dict[str, Optional[float]]:
     """
     Calculate percentiles from Prometheus histogram buckets.
 
@@ -302,6 +313,11 @@ def _calculate_percentiles(buckets: Dict[str, float]) -> Dict[str, float]:
         # Find bucket containing this percentile
         for i, (upper_bound, cum_count) in enumerate(sorted_buckets):
             if cum_count >= target_count:
+                # An open-ended bucket has no interpolable upper bound.
+                # JSON cannot represent infinity, and a finite guess misleads.
+                if not math.isfinite(upper_bound):
+                    percentiles[p_name] = None
+                    break
                 # Linear interpolation within bucket
                 if i == 0:
                     lower_bound = 0

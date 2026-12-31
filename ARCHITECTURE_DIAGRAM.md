@@ -1,196 +1,34 @@
-# Architecture Diagram: Client-Server Separation
+# Request and measurement paths
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│                     CLIENT (llm-benchmark-client)                   │
-│                    Benchmark Harness & Analysis                      │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                       │
-│  ┌──────────────────┐     ┌──────────────────┐                     │
-│  │ Workload         │     │ Arrival Pattern  │                     │
-│  │ Generator        │────▶│ Generator        │                     │
-│  │                  │     │ (Poisson/Closed) │                     │
-│  │ • WikiText       │     └────────┬─────────┘                     │
-│  │ • LAMBADA        │              │                               │
-│  │ • Demo/Short/Long│              ▼                               │
-│  │ • File-based     │     ┌──────────────────┐                     │
-│  └──────────────────┘     │  HTTP Client     │                     │
-│                            │  (VLLMClient)    │                     │
-│                            │                  │                     │
-│                            │ • Send requests  │                     │
-│                            │ • Stream tokens  │                     │
-│                            │ • Measure TTFT   │                     │
-│                            │ • Track latency  │                     │
-│                            └────────┬─────────┘                     │
-│                                     │                               │
-│  ┌──────────────────┐              │                               │
-│  │ Metrics Scraper  │              │                               │
-│  │ (Telemetry)      │              │                               │
-│  │                  │              │                               │
-│  │ • MetricsPoller  │              │                               │
-│  │ • Parse KV cache │              │                               │
-│  │ • GPUPeakWatcher │              │                               │
-│  └────────┬─────────┘              │                               │
-│           │                        │                               │
-│           ▼                        ▼                               │
-│  ┌────────────────────────────────────────┐                       │
-│  │     Result Collector & Analyzer        │                       │
-│  │                                        │                       │
-│  │  • RequestRecord (per-request data)    │                       │
-│  │  • Compute percentiles, CDFs           │                       │
-│  │  • Generate plots & reports            │                       │
-│  │  • Export CSV/JSON/Markdown            │                       │
-│  └────────────────────────────────────────┘                       │
-│                                                                     │
-└──────────────────────────┬──────────────────────────────────────────┘
-                           │
-                           │ HTTP/HTTPS
-                           │ (OpenAI-compatible API)
-                           │
-┌──────────────────────────┴──────────────────────────────────────────┐
-│                    SERVER (llm-scheduler-server)                    │
-│                   Inference & Batch Optimization                     │
-├─────────────────────────────────────────────────────────────────────┤
-│                                                                       │
-│  ┌─────────────────────────────────────────────────────────────┐   │
-│  │               FastAPI Endpoints                              │   │
-│  │  POST /v1/completions   GET /metrics   GET /health          │   │
-│  │  GET /metrics/json   GET /metrics/csv   GET /metrics/history │   │
-│  └───────────────────────────┬─────────────────────────────────┘   │
-│                              │                                       │
-│                              ▼                                       │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │           Server Architecture (Runtime Paths)                │  │
-│  │                                                               │  │
-│  │  ┌────────────────┐         ┌─────────────────┐             │  │
-│  │  │ BatchingServer │         │ vLLM Spawn+Proxy│             │  │
-│  │  │ (Custom Runtime)         │ (vLLM Runtime)  │             │  │
-│  │  │                │         │                 │             │  │
-│  │  │ • Request Queue│         │ • Spawn Manager │             │  │
-│  │  │ • Scheduler    │         │ • HTTP Forward  │             │  │
-│  │  │ • BatchProc    │         │ • Launch Args   │             │  │
-│  │  │ • ModelManager │         │ • Health Checks │             │  │
-│  │  └────────────────┘         └─────────────────┘             │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-│                                                                     │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │           Observability & Telemetry                          │  │
-│  │                                                               │  │
-│  │  ┌─────────────────┐  ┌─────────────────┐  ┌──────────────┐ │  │
-│  │  │ GPU Monitor     │  │ Prometheus      │  │ Metrics      │ │  │
-│  │  │ (AsyncGPUMonitor)│ │ Exporter        │  │ History      │ │  │
-│  │  │                 │  │                 │  │ Buffer       │ │  │
-│  │  │ • Memory usage  │  │ • Batch size    │  │              │ │  │
-│  │  │ • Utilization   │  │ • Latency dist  │  │ • Time-series│ │  │
-│  │  │ • Peak tracking │  │ • Throughput    │  │ • Windowing  │ │  │
-│  │  │                 │  │ • Queue length  │  │              │ │  │
-│  │  └─────────────────┘  └─────────────────┘  └──────────────┘ │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-│                                                                     │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │                    GPU / Model                                │  │
-│  │            ┌──────────────────────────┐                       │  │
-│  │            │  HuggingFace Transformer │                       │  │
-│  │            │  (Causal LM)             │                       │  │
-│  │            └──────────────────────────┘                       │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-│                                                                     │
-└─────────────────────────────────────────────────────────────────────┘
+The [benchmark client](https://github.com/Mentiforce-013/llm-benchmark-client) controls arrivals and records user-visible timings. One server runtime is active at a time.
 
-
-KEY ARCHITECTURAL BOUNDARIES:
-
-✅ CLIENT-SIDE (llm-benchmark-client):
-   • Workload generation & orchestration (workload.py)
-   • Request arrival pattern simulation (arrival_patterns.py)
-   • Black-box latency measurement (VLLMClient with streaming)
-   • Result collection & analysis (RequestRecord, metrics, plots)
-   • Visualization & reporting (analysis module)
-   • Metrics scraping via HTTP (MetricsPoller, GPUPeakWatcher)
-
-❌ CLIENT SHOULD NOT:
-   • Simulate server-side batching (REMOVED naive_batch_scheduler)
-   • Directly access server GPU via pynvml (use /metrics instead)
-   • Dictate server scheduling policies
-
-✅ SERVER-SIDE (llm-scheduler-server):
-   • OpenAI-compatible API endpoints (FastAPI with runtime selection)
-   • Request batching & scheduling (BatchingServer, NaiveScheduler)
-   • Model inference execution (BatchProcessor, spawned vLLM subprocess)
-   • KV cache management (via vLLM integration)
-   • Resource monitoring (AsyncGPUMonitor)
-   • Prometheus metrics exposure (multiple endpoints)
-
-❌ SERVER SHOULD NOT:
-   • Generate benchmark reports/plots
-   • Implement workload generators
-   • Couple to specific client patterns
-
-
-COMMUNICATION CONTRACT:
-
-Client → Server:
-  POST /v1/completions {"prompt": "...", "max_tokens": 128, "stream": true}
-
-Server → Client (streaming):
-  data: {"choices": [{"text": "token", "finish_reason": null}]}
-  data: {"choices": [{"text": " next", "finish_reason": null}]}
-  data: [DONE]
-
-Client → Server (telemetry):
-  GET /metrics  (Prometheus format)
-  GET /metrics/json  (Structured JSON format)
-  GET /metrics/csv  (CSV export format)
-  GET /metrics/history?window=60  (Time-series data)
-  GET /metrics/summary  (Aggregated statistics)
-  GET /metrics/throughput-latency  (Performance curves)
-
-
-INDUSTRY ALIGNMENT:
-  vLLM Pattern:    Client (arbitrary) → HTTP API → vLLM (continuous batching)
-  OpenAI Pattern:  Client (apps/tools) → REST API → Proprietary serving
-  TGI Pattern:     Client (HTTP/gRPC) → API → HF TGI (dynamic batching)
+```mermaid
+flowchart LR
+    C[Benchmark client] -->|POST /v1/completions| H[FastAPI]
+    H -->|custom| Q[FCFS queue]
+    Q --> S{Release policy}
+    S -->|Fixed| B[Scheduler release]
+    S -->|Queue-aware| B
+    B --> G[Group by consecutive output limit]
+    G --> M[Transformers generate]
+    M --> D[Decode each tensor row]
+    D --> R[JSON or SSE response]
+    H -->|vllm| P[Streaming proxy]
+    P --> V[vLLM child]
+    V --> R
+    R --> C
 ```
 
----
+## Which measurements belong together?
 
-## Summary of Misplaced Responsibilities
+| Question | Source | Useful cross-check |
+|---|---|---|
+| How long did the caller wait? | Client request records | Separate time waiting for a client slot from transport and inference. |
+| How long did work sit in the queue? | [Scheduler release](batching_scheduler/server/server.py) | Inspect queue depth and the active policy’s release reason. |
+| How much work reached the model? | [Tensor shape at generation](batching_scheduler/engine/batch_processor.py) | Compare input rows per call with requests per release. |
+| When did the first token arrive? | [Model callback](batching_scheduler/engine/batch_streamer.py) and client stream reader | Text decoding can buffer tokens. Compare durations within each clock domain. |
+| Did the response finish? | [HTTP lifecycle](batching_scheduler/server/lifecycle.py) | Check both the final response and the client’s error and output records. |
 
-### ✅ Current Implementation Status
+A release of four requests with output limits `[8, 8, 4, 8]` becomes three sequential generation calls with row counts `[2, 1, 1]`. Preserving order explains why two requests with the same limit can still run separately. The model cannot admit new work mid-call.
 
-1. **Client Architecture (llm-benchmark-client)**
-   - **Workload Generation**: `workload.py` with multiple data sources (demo, wikitext, lambada, file-based)
-   - **Arrival Patterns**: `arrival_patterns.py` with Poisson and closed-loop patterns
-   - **HTTP Client**: `VLLMClient` with streaming support for TTFT measurement
-   - **Telemetry**: `MetricsPoller` for server metrics, `GPUPeakWatcher` for local GPU monitoring
-   - **Analysis**: Complete analysis pipeline with plots, reports, and metrics computation
-
-2. **Server Architecture (llm-scheduler-server)**
-   - **Runtime Paths**: BatchingServer (custom), vLLM spawn+proxy runtime
-   - **Scheduling**: NaiveScheduler with FCFS and timeout-based batching
-   - **Model Management**: ModelManager with HuggingFace integration
-   - **Batch Processing**: BatchProcessor for custom inference pipeline
-   - **Observability**: AsyncGPUMonitor, comprehensive Prometheus metrics, metrics history
-
-### ✅ Correctly Separated
-
-- **Client**: Workload generation, request patterns, latency measurement, analysis, visualization
-- **Server**: Request handling, batching, inference execution, resource monitoring
-- **Communication**: Clean HTTP API contract with multiple metrics endpoints
-
----
-
-## Current Architecture Status
-
-The architecture has been successfully implemented with proper client-server separation:
-
-1. **✅ Client-Side (llm-benchmark-client)**: Complete benchmark harness with workload generation, arrival patterns, HTTP client, telemetry collection, and comprehensive analysis pipeline
-
-2. **✅ Server-Side (llm-scheduler-server)**: Inference server supporting custom batching and spawned-vLLM runtime with full observability
-
-3. **✅ Clean Separation**: No client-side batching simulation, proper HTTP-based telemetry, standardized OpenAI-compatible API
-
-4. **✅ Rich Metrics**: Multiple metrics endpoints (Prometheus, JSON, CSV, history, summary, throughput-latency curves)
-
-5. **✅ Production Ready**: Comprehensive monitoring, error handling, and configurable deployment options
-
+The vLLM path uses the child’s own scheduler. Its internal metrics must be scraped from the child process. See the [operations guide](docs/operations.md) for the endpoints and the [CPU checks](README.md#check-batching-on-cpu) for the static batching test.

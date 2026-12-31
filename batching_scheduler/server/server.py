@@ -41,8 +41,9 @@ class BatchingServer:
         ) if config.metrics_history_enabled else None
 
         self._running = False
-        self._last_throughput_update = time.time()
+        self._last_throughput_update = time.monotonic()
         self._tokens_since_last_update = {"input": 0, "output": 0}
+        self._processing_task: Optional[asyncio.Task] = None
         self._history_task: Optional[asyncio.Task] = None
 
         # Event for batch completion signaling (created in startup to match event loop)
@@ -75,7 +76,7 @@ class BatchingServer:
             logger.info("Metrics history collection started")
 
         # Start processing loop
-        asyncio.create_task(self._processing_loop())
+        self._processing_task = asyncio.create_task(self._processing_loop())
 
         logger.info("BatchingServer startup complete.")
 
@@ -85,6 +86,9 @@ class BatchingServer:
         self._running = False
         if self.request_arrived:
             self.request_arrived.set()
+
+        if self._processing_task:
+            await self._processing_task
 
         # Stop background GPU monitoring
         self.gpu_monitor.stop()
@@ -97,27 +101,13 @@ class BatchingServer:
             except asyncio.CancelledError:
                 pass  # Expected
 
-        # Process any remaining requests in the queue
-        remaining_count = 0
-        if self.scheduler.has_pending_requests():
-            # Notify all remaining requests that server is shutting down
-            shutdown_error = RuntimeError("Server is shutting down")
-            while self.scheduler.has_pending_requests():
-                batch, batch_size = self.scheduler.get_batch() if hasattr(self.scheduler, 'get_batch') else ([], 0)
-                if batch_size == 0:
-                    # Fallback: directly access queue if get_batch doesn't return anything
-                    if hasattr(self.scheduler, 'queue') and self.scheduler.queue:
-                        request = self.scheduler.queue.popleft()
-                        request.set_error(shutdown_error)
-                        remaining_count += 1
-                    else:
-                        break
-                else:
-                    for request in batch:
-                        request.set_error(shutdown_error)
-                        remaining_count += 1
-
-            logger.warning(f"Cancelled {remaining_count} pending requests due to shutdown")
+        while self.scheduler.queue:
+            request = self.scheduler.queue.popleft()
+            request.set_error(RuntimeError("Server is shutting down"))
+            if request.stream:
+                request.emit_error("Server is shutting down")
+                request.emit_done()
+        metrics.SCHEDULER_QUEUE_LENGTH.set(0)
 
         logger.info("BatchingServer shutdown complete.")
 
@@ -125,6 +115,7 @@ class BatchingServer:
         """Creates a Request object and adds it to the scheduler."""
         request = Request(request_data)
         self.scheduler.add_request(request)
+        metrics.SCHEDULER_QUEUE_LENGTH.set(len(self.scheduler.queue))
         if self.request_arrived:
             self.request_arrived.set()
         return request
@@ -154,7 +145,11 @@ class BatchingServer:
                 processed_batch = True
                 logger.info(f"Processing batch of size: {batch_size}")
                 metrics.BATCH_SIZE.observe(batch_size)
-                start_time = time.time()
+                start_time = time.monotonic()
+                metrics.SCHEDULER_QUEUE_LENGTH.set(len(self.scheduler.queue))
+                for request in batch:
+                    request.released_at = start_time
+                    metrics.QUEUE_TIME.observe(start_time - request.arrival_time_monotonic)
 
                 if self.batch_processor:
                     try:
@@ -174,8 +169,11 @@ class BatchingServer:
                         # Set the error for all requests in the batch
                         for request in batch:
                             request.set_error(e)
+                            if request.stream:
+                                request.emit_error("Batch processing failed")
+                                request.emit_done()
                     finally:
-                        latency = time.time() - start_time
+                        latency = time.monotonic() - start_time
                         metrics.BATCH_PROCESSING_LATENCY.observe(latency)
                 else:
                     logger.error("BatchProcessor not initialized.")
@@ -186,6 +184,9 @@ class BatchingServer:
 
             # Update token throughput metrics periodically
             self._update_throughput_metrics()
+
+            if not self._running:
+                break
 
             # Scheduler controls when next release decision should be checked.
             wait_s = self.scheduler.next_check_delay_s()
@@ -215,7 +216,7 @@ class BatchingServer:
 
     def _update_throughput_metrics(self):
         """Updates token throughput metrics."""
-        current_time = time.time()
+        current_time = time.monotonic()
         elapsed = current_time - self._last_throughput_update
 
         # Update throughput every second

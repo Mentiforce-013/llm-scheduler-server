@@ -1,35 +1,14 @@
+import asyncio
+import json
 import unittest
-from unittest.mock import patch, MagicMock
-import os
-import sys
 
-# Add the project root to the Python path
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
+import httpx
+from batching_scheduler.utils import metrics
+from batching_scheduler.server.request import Request
+from unittest.mock import patch, MagicMock
+from contextlib import ExitStack
 
 from fastapi.testclient import TestClient
-import torch
-
-# Mock the Hugging Face classes BEFORE importing anything
-mock_tokenizer = MagicMock()
-mock_tokenizer.return_value = {
-    "input_ids": torch.randint(0, 100, (1, 5)),
-    "attention_mask": torch.ones((1, 5)),
-}
-mock_tokenizer.pad_token = "[PAD]"
-mock_tokenizer.pad_token_id = 0
-mock_tokenizer.batch_decode.return_value = ["mock promptmock response"]
-
-mock_model = MagicMock()
-mock_model.device = "cpu"
-mock_model.generate.return_value = torch.randint(0, 100, (1, 10))
-
-# Patch transformers at the module level before any imports
-mock_transformers = MagicMock()
-mock_transformers.AutoTokenizer.from_pretrained.return_value = mock_tokenizer
-mock_transformers.AutoModelForCausalLM.from_pretrained.return_value = mock_model
-
-hf_patcher = patch.dict('sys.modules', {'transformers': mock_transformers})
-hf_patcher.start()
 
 # Mock the config before importing the app
 with patch('batching_scheduler.utils.config.parse_args') as mock_parse_args:
@@ -41,23 +20,30 @@ with patch('batching_scheduler.utils.config.parse_args') as mock_parse_args:
         batch_timeout=0.1,
         device="cpu"
     )
-    from batching_scheduler.server.main import app
+    from batching_scheduler.server import main
+    app = main.app
 
 
 class TestServerIntegration(unittest.TestCase):
     """Integration tests for the FastAPI server."""
 
     def setUp(self):
-        # Create TestClient that will trigger startup/shutdown events
-        self.client = TestClient(app)
-        # Enter the client context to trigger startup
-        self.client.__enter__()
+        self.resources = ExitStack()
+        self.addCleanup(self.resources.close)
+        for factory in ("AutoTokenizer", "AutoModelForCausalLM"):
+            self.resources.enter_context(patch(
+                f"batching_scheduler.engine.model_manager.{factory}.from_pretrained",
+                return_value=MagicMock(device="cpu"),
+            ))
+        self.client = self.resources.enter_context(TestClient(app))
 
     def test_health_check(self):
         """Test the /health endpoint."""
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["model_loaded"])
+        self.assertEqual(response.json()["scheduler"], "naive")
+        self.assertEqual(response.json()["runtime"], "custom")
 
     def test_models_endpoint(self):
         """Test the /v1/models endpoint."""
@@ -171,11 +157,139 @@ class TestServerIntegration(unittest.TestCase):
                     self.assertIn("p95", metric)
                     self.assertIn("p99", metric)
 
-    def tearDown(self):
-        # Exit the client context to trigger shutdown
-        self.client.__exit__(None, None, None)
-        # Stop the patcher after tests are done
-        hf_patcher.stop()
+
+class SplitStream(httpx.AsyncByteStream):
+    first = b'data: {"choices":[{"text":"hello"}]}\n\n'
+    last = b'data: {"choices":[],"usage":{"completion_tokens":1}}\n\ndata: [DONE]\n\n'
+
+    def __init__(self):
+        self.received = asyncio.Event()
+        self.closed = False
+
+    async def __aiter__(self):
+        yield self.first
+        # The upstream will only finish if the proxy delivers its first chunk
+        # to the downstream before buffering the whole response.
+        await asyncio.wait_for(self.received.wait(), timeout=2)
+        yield self.last
+
+    async def aclose(self):
+        self.closed = True
+
+
+async def asgi_completion(on_body, *, disconnect=False):
+    """Drive the real route and observe ASGI chunks before HTTPX can buffer."""
+    path = "/v1/completions"
+    scope = {
+        "type": "http", "http_version": "1.1", "scheme": "http",
+        "method": "POST", "path": path, "headers": [],
+        "query_string": b"", "asgi": {"version": "3.0", "spec_version": "2.3"},
+    }
+    body = json.dumps({"prompt": "test", "stream": True, "max_tokens": 3}).encode()
+    disconnected = asyncio.Event()
+
+    async def receive():
+        nonlocal body
+        if body:
+            content, body = body, None
+            return {"type": "http.request", "body": content}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        if message["type"] == "http.response.body" and message["body"]:
+            on_body(message["body"])
+            if disconnect:
+                disconnected.set()
+
+    await asyncio.wait_for(app(scope, receive, send), timeout=4)
+
+
+class TestStreamingLifecycle(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.initial = metrics.REQUESTS_IN_FLIGHT._value.get()
+        self.success = metrics.REQUESTS_TOTAL.labels(status="success")._value
+        self.error = metrics.REQUESTS_TOTAL.labels(status="error")._value
+
+    async def test_proxy_delivers_first_chunk_before_usage_and_closes(self):
+        upstream = SplitStream()
+        received = []
+        before = self.success.get()
+
+        def respond(request):
+            self.assertEqual(request.url.path, "/v1/completions")
+            self.assertTrue(json.loads(request.content)["stream"])
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=upstream)
+
+        def on_body(chunk):
+            self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), self.initial + 1)
+            self.assertFalse(upstream.closed)
+            received.append(chunk)
+            upstream.received.set()
+
+        async with httpx.AsyncClient(
+            base_url="http://child", transport=httpx.MockTransport(respond)
+        ) as client:
+            with patch.object(main.config, "runtime", "vllm"), patch.object(
+                app.state, "vllm_http", client, create=True
+            ):
+                await asgi_completion(on_body)
+        self.assertEqual(received, [upstream.first, upstream.last])
+        self.assertTrue(upstream.closed)
+        self.assertEqual(self.success.get(), before + 1)
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), self.initial)
+
+    async def test_proxy_disconnect_releases_upstream(self):
+        upstream = SplitStream()
+        before = self.error.get()
+        transport = httpx.MockTransport(lambda req: httpx.Response(200, stream=upstream))
+        async with httpx.AsyncClient(base_url="http://child", transport=transport) as client:
+            with patch.object(main.config, "runtime", "vllm"), patch.object(
+                app.state, "vllm_http", client, create=True
+            ):
+                await asgi_completion(lambda chunk: None, disconnect=True)
+        self.assertTrue(upstream.closed)
+        self.assertEqual(self.error.get(), before + 1)
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), self.initial)
+
+    async def test_proxy_keeps_http_error_status_and_body(self):
+        before = self.error.get()
+        transport = httpx.MockTransport(lambda req: httpx.Response(429, json={"error": "busy"}))
+        async with httpx.AsyncClient(base_url="http://child", transport=transport) as client:
+            with patch.object(main.config, "runtime", "vllm"), patch.object(
+                app.state, "vllm_http", client, create=True
+            ):
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://local"
+                ) as downstream:
+                    response = await downstream.post("/v1/completions", json={"stream": True})
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(response.json(), {"error": "busy"})
+        self.assertEqual(self.error.get(), before + 1)
+
+    async def test_custom_stream_disconnect_cancels_request(self):
+        request = Request({"stream": True})
+        request.emit_delta("first")
+        before = self.error.get()
+        with patch.object(main.server, "add_request", return_value=request):
+            await asgi_completion(lambda chunk: None, disconnect=True)
+        self.assertTrue(request.cancelled)
+        self.assertEqual(self.error.get(), before + 1)
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), self.initial)
+
+    async def test_custom_stream_terminal_reason_and_usage(self):
+        request = Request({"stream": True})
+        request.emit_delta("word")
+        request.emit_final({"completion_tokens": 1}, "length")
+        request.emit_done()
+        chunks = []
+        with patch.object(main.server, "add_request", return_value=request):
+            await asgi_completion(chunks.append)
+        final = json.loads(chunks[-2].removeprefix(b"data: "))
+        self.assertEqual(final["choices"][0]["finish_reason"], "length")
+        self.assertEqual(final["usage"]["completion_tokens"], 1)
+        self.assertEqual(chunks[-1], b"data: [DONE]\n\n")
+        self.assertEqual(metrics.REQUESTS_IN_FLIGHT._value.get(), self.initial)
 
 
 if __name__ == "__main__":

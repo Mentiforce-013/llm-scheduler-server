@@ -1,19 +1,18 @@
-import asyncio
+import httpx
 from fastapi import FastAPI, Request as FastAPIRequest, HTTPException
 from fastapi.responses import Response, JSONResponse, StreamingResponse
 from http import HTTPStatus
 import uvicorn
 import logging
-import time
 import json
-import queue
 from contextlib import asynccontextmanager
 from prometheus_client import generate_latest, CONTENT_TYPE_LATEST
 
 # This should be one of the first imports to ensure logging is configured.
 from batching_scheduler.utils.logging import setup_logging
-from batching_scheduler.utils.config import config, parse_args
-from batching_scheduler.utils import metrics
+from batching_scheduler.utils.config import parse_args
+from batching_scheduler.server.lifecycle import CompletionMetrics
+from batching_scheduler.server.vllm_proxy import create_vllm_proxy_router, forward
 from batching_scheduler.utils.metrics_exporter import (
     export_metrics_json,
     export_metrics_csv,
@@ -54,92 +53,32 @@ else:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Lifespan context manager for FastAPI application.
-    Handles startup and shutdown events.
-    """
-    # Be quiet in vLLM runtime
-    quiet_spawn = (config.runtime == "vllm")
-    if not quiet_spawn:
-        print(f"\n[main] ========== LIFESPAN STARTUP ==========", flush=True)
-        logger.info("Starting lifespan context")
+    if config.runtime == "vllm":
+        from batching_scheduler.server.vllm_spawn import VLLMSubprocessManager
 
-    # Startup: Initializes the model manager, scheduler, and other components
-    # Startup: Depending on mode
-    try:
-        if config.runtime == "vllm":
-            # Spawn child and mount proxy
-            if not quiet_spawn:
-                print("[main] Starting vLLM runtime...", flush=True)
-                logger.info("Initializing spawned vLLM runtime")
-
-            if not quiet_spawn:
-                print(f"[main] Spawning vLLM child at {config.vllm_host}:{config.vllm_port}", flush=True)
-                logger.info(f"Creating VLLMSubprocessManager for {config.model_name}")
-
-            from batching_scheduler.server.vllm_spawn import VLLMSubprocessManager
-            app.state.vllm_child = VLLMSubprocessManager(
-                host=config.vllm_host,
-                port=config.vllm_port,
-                model_name=config.model_name,
-                extra_args=config.vllm_launch_args,
-            )
-
-            if not quiet_spawn:
-                print("[main] Starting vLLM subprocess...", flush=True)
-                logger.info("Starting vLLM subprocess")
-            await app.state.vllm_child.start()
-            if not quiet_spawn:
-                print(f"[main] vLLM child spawned, proxy will forward to {config.vllm_base_url}", flush=True)
-                logger.info(f"vLLM subprocess started, proxy configured for {config.vllm_base_url}")
-            if not quiet_spawn:
-                logger.info("Spawned vLLM runtime startup complete.")
-                print(f"[main] Server ready on port {config.port}, proxying to vLLM at {config.vllm_base_url}", flush=True)
-                print(f"[main] ========== STARTUP COMPLETE ==========\n", flush=True)
-        else:
-            if not quiet_spawn:
-                print(f"[main] Starting {config.scheduler} scheduler...", flush=True)
-                logger.info(f"Starting {config.scheduler} scheduler")
-            await server.startup()
-            if not quiet_spawn:
-                logger.info("Server startup complete.")
-                print(f"[main] ========== STARTUP COMPLETE ==========\n", flush=True)
-    except Exception as e:
-        if not quiet_spawn:
-            logger.error(f"Error during startup: {e}", exc_info=True)
-            print(f"[main] ERROR during startup: {e}", flush=True)
-        raise
-
-    yield
-
-    # Shutdown: Cleans up resources and ensures graceful termination
-    if not quiet_spawn:
-        print(f"\n[main] ========== LIFESPAN SHUTDOWN ==========", flush=True)
-        logger.info("Starting shutdown")
-
-    try:
-        if config.runtime == "vllm":
-            if getattr(app.state, "vllm_child", None) is not None:
-                if not quiet_spawn:
-                    print(f"[main] Stopping vLLM child process...", flush=True)
-                    logger.info("Stopping vLLM child process")
-                await app.state.vllm_child.stop()
-                if not quiet_spawn:
-                    print(f"[main] vLLM child stopped", flush=True)
-            if not quiet_spawn:
-                logger.info("Spawned vLLM runtime shutdown complete.")
-        else:
-            if not quiet_spawn:
-                print(f"[main] Shutting down server...", flush=True)
+        child = VLLMSubprocessManager(
+            host=config.vllm_host,
+            port=config.vllm_port,
+            model_name=config.model_name,
+            extra_args=config.vllm_launch_args,
+        )
+        app.state.vllm_child = child
+        await child.start()
+        try:
+            # Pool connections across requests, but keep streaming reads open
+            # as long as generation needs. Health probes have a shorter limit.
+            async with httpx.AsyncClient(
+                base_url=config.vllm_base_url, timeout=httpx.Timeout(10.0, read=None),
+            ) as app.state.vllm_http:
+                yield
+        finally:
+            await child.stop()
+    else:
+        await server.startup()
+        try:
+            yield
+        finally:
             await server.shutdown()
-            if not quiet_spawn:
-                logger.info("Server shutdown complete.")
-        if not quiet_spawn:
-            print(f"[main] ========== SHUTDOWN COMPLETE ==========\n", flush=True)
-    except Exception as e:
-        if not quiet_spawn:
-            logger.error(f"Error during shutdown: {e}", exc_info=True)
-            print(f"[main] ERROR during shutdown: {e}", flush=True)
 
 
 app = FastAPI(
@@ -148,6 +87,7 @@ app = FastAPI(
     description="A vLLM-compatible server for batching ML inference requests.",
     lifespan=lifespan,
 )
+app.add_middleware(CompletionMetrics)
 
 
 @app.get("/health", status_code=HTTPStatus.OK)
@@ -156,17 +96,18 @@ async def health_check():
     Health check endpoint.
     In vLLM runtime, checks child vLLM health via /v1/models.
     """
+    identity = {
+        "runtime": config.runtime,
+        "scheduler": config.scheduler if config.runtime == "custom" else None,
+    }
     if config.runtime == "vllm":
-        import httpx
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                resp = await client.get(f"{config.vllm_base_url}/v1/models")
-            return {"status": "ok" if resp.status_code == 200 else "degraded", "vllm_status": resp.status_code}
-        except Exception as e:
-            return JSONResponse(status_code=HTTPStatus.SERVICE_UNAVAILABLE, content={"status": "unavailable", "error": str(e)})
-    else:
-        model_loaded = server.model_manager.get_model() is not None
-        return {"status": "ok", "model_loaded": model_loaded}
+            resp = await app.state.vllm_http.get("/v1/models", timeout=5.0)
+            return {**identity, "status": "ok" if resp.status_code == 200 else "degraded",
+                    "vllm_status": resp.status_code}
+        except httpx.RequestError:
+            return JSONResponse(status_code=503, content={**identity, "status": "unavailable"})
+    return {**identity, "status": "ok", "model_loaded": server.model_manager.get_model() is not None}
 
 
 @app.get("/metrics", status_code=HTTPStatus.OK)
@@ -325,10 +266,11 @@ async def show_models():
     In vLLM runtime, forward to child; else return local model.
     """
     if config.runtime == "vllm":
-        import httpx
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            r = await client.get(f"{config.vllm_base_url}/v1/models")
-            return JSONResponse(status_code=r.status_code, content=r.json())
+        try:
+            r = await app.state.vllm_http.get("/v1/models", timeout=10.0)
+        except httpx.RequestError as exc:
+            raise HTTPException(502, "vLLM is unavailable") from exc
+        return Response(content=r.content, status_code=r.status_code, media_type="application/json")
     else:
         return {
             "object": "list",
@@ -343,108 +285,60 @@ async def show_models():
         }
 
 
+async def stream_sse(request):
+    while True:
+        event = await request.stream_queue.get()
+        if event.kind == "done":
+            yield "data: [DONE]\n\n"
+            return
+        if event.kind == "error":
+            chunk = {"error": {"message": event.error or "streaming error", "type": "server_error"}}
+        else:
+            chunk = {
+                "id": f"cmpl-{request.request_id}",
+                "object": "text_completion",
+                "created": event.created,
+                "model": config.model_name,
+                "choices": [{
+                    "text": event.text,
+                    "index": 0,
+                    "finish_reason": event.finish_reason,
+                }],
+            }
+            if event.kind == "final":
+                chunk["usage"] = event.usage
+        yield f"data: {json.dumps(chunk)}\n\n"
+
+
 @app.post("/v1/completions")
 async def create_completion(fastapi_request: FastAPIRequest):
-    """
-    OpenAI-compatible completions endpoint.
-    In vLLM runtime, forward to child with streaming; else use local server.
-    """
     if config.runtime == "vllm":
-        import httpx
-        start_time = time.time()
-        metrics.REQUESTS_IN_FLIGHT.inc()
-        try:
-            body = await fastapi_request.body()
-            headers = dict(fastapi_request.headers)
-            headers.pop("host", None)
-            async with httpx.AsyncClient(timeout=None) as client:
-                req = client.build_request("POST", f"{config.vllm_base_url}/v1/completions", headers=headers, content=body)
-                r = await client.send(req)
-                metrics.REQUESTS_TOTAL.labels(status='success' if r.status_code == 200 else 'error').inc()
-                return JSONResponse(status_code=r.status_code, content=r.json())
-        finally:
-            metrics.REQUESTS_IN_FLIGHT.dec()
-            latency = time.time() - start_time
-            metrics.REQUEST_LATENCY.observe(latency)
-    else:
-        start_time = time.time()
-        metrics.REQUESTS_IN_FLIGHT.inc()
-        try:
-            request_data = await fastapi_request.json()
-            request = await server.add_request(request_data)
-            logger.info(f"Received request {request.request_id}")
+        return await forward(fastapi_request, "completions")
 
-            if request.stream:
-                async def stream_sse():
-                    stream_had_error = False
-                    while True:
-                        if await fastapi_request.is_disconnected():
-                            request.cancelled = True
-                            break
-                        try:
-                            ev = await asyncio.to_thread(request.stream_queue.get, True, 0.25)
-                        except queue.Empty:
-                            continue
+    try:
+        request_data = await fastapi_request.json()
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(400, "Invalid JSON request body") from exc
+    if not isinstance(request_data, dict) or not isinstance(request_data.get("prompt"), str):
+        raise HTTPException(400, "Provide a single text prompt")
+    limit = request_data.get("max_tokens", 50)
+    if type(limit) is not int or limit <= 0:
+        raise HTTPException(400, "max_tokens must be a positive integer")
+    request = await server.add_request(request_data)
+    fastapi_request.state.inference_request = request
 
-                        if ev.kind == "delta":
-                            chunk = {
-                                "id": f"cmpl-{request.request_id}",
-                                "object": "text_completion",
-                                "created": ev.created,
-                                "model": config.model_name,
-                                "choices": [{
-                                    "text": ev.text,
-                                    "index": 0,
-                                    "finish_reason": None,
-                                }],
-                            }
-                            yield f"data: {json.dumps(chunk)}\n\n"
-                        elif ev.kind == "final":
-                            chunk = {
-                                "id": f"cmpl-{request.request_id}",
-                                "object": "text_completion",
-                                "created": ev.created,
-                                "model": config.model_name,
-                                "choices": [{
-                                    "text": "",
-                                    "index": 0,
-                                    "finish_reason": "stop",
-                                }],
-                                "usage": ev.usage,
-                            }
-                            yield f"data: {json.dumps(chunk)}\n\n"
-                        elif ev.kind == "error":
-                            stream_had_error = True
-                            err = {"error": {"message": ev.error or "streaming error", "type": "server_error"}}
-                            yield f"data: {json.dumps(err)}\n\n"
-                        elif ev.kind == "done":
-                            yield "data: [DONE]\n\n"
-                            break
+    if request.stream:
+        return StreamingResponse(stream_sse(request), media_type="text/event-stream")
 
-                    if stream_had_error:
-                        metrics.REQUESTS_TOTAL.labels(status='error').inc()
-                    else:
-                        metrics.REQUESTS_TOTAL.labels(status='success').inc()
+    await request.wait_for_completion()
+    if request.error:
+        logger.error("Request %s failed: %s", request.request_id, request.error)
+        raise HTTPException(500, "Model generation failed")
+    return request.result
 
-                return StreamingResponse(stream_sse(), media_type="text/event-stream")
 
-            await request.wait_for_completion()
-            if request.error:
-                logger.error(f"Request {request.request_id} failed: {request.error}")
-                metrics.REQUESTS_TOTAL.labels(status='error').inc()
-                raise HTTPException(status_code=HTTPStatus.INTERNAL_SERVER_ERROR, detail=str(request.error))
-            logger.info(f"Request {request.request_id} completed successfully.")
-            metrics.REQUESTS_TOTAL.labels(status='success').inc()
-            return request.result
-        finally:
-            metrics.REQUESTS_IN_FLIGHT.dec()
-            latency = time.time() - start_time
-            metrics.REQUEST_LATENCY.observe(latency)
-
-# Mount proxy router for vLLM runtime
 if config.runtime == "vllm":
-    from batching_scheduler.server.vllm_proxy import create_vllm_proxy_router
-    app.include_router(create_vllm_proxy_router(config.vllm_base_url))
+    app.include_router(create_vllm_proxy_router())
 
 
 def start_server():

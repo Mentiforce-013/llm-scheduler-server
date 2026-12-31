@@ -1,12 +1,12 @@
-"""Offline CPU regression tests. Run this file in isolation from legacy HF mocks."""
+"""Offline CPU regression tests."""
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import pytest
 import torch
 
 from batching_scheduler.engine.batch_processor import BatchProcessor
 from batching_scheduler.server.request import Request
+from batching_scheduler.utils import metrics
 
 
 class TinyTokenizer:
@@ -18,7 +18,7 @@ class TinyTokenizer:
     def __call__(self, prompts, **kwargs):
         assert isinstance(prompts, list), "Inference must tokenize a batch"
         assert kwargs["padding"]
-        rows = [[6] * len(prompt.split()) for prompt in prompts]
+        rows = [[6] * min(len(prompt.split()), kwargs["max_length"]) for prompt in prompts]
         width = max(map(len, rows))
         assert self.padding_side == "left"
         return {
@@ -168,3 +168,21 @@ def test_real_huggingface_generate_preserves_batch_dimension_offline():
     assert model.generate.call_count == 1
     assert model.generate.call_args.kwargs["input_ids"].shape == (2, 2)
     assert [item["usage"]["completion_tokens"] for item in result] == [3, 3]
+
+def test_json_uses_per_row_limits_and_reports_actual_tensor_shapes():
+    processor, model = make_processor()
+    batch = [
+        request("word " * 513, limit=3, stream=False),
+        request("short", limit=3, stream=False),
+        request("last", limit=1, stream=False),
+    ]
+    clipped = metrics.PROMPT_TRUNCATIONS._value.get()
+    calls = metrics.GENERATE_CALLS_PER_RELEASE._sum.get()
+    rows = metrics.TENSOR_BATCH_SIZE._sum.get()
+    result = processor.process_batch(batch)
+    assert [r["usage"]["prompt_tokens"] for r in result] == [512, 1, 1]
+    assert [r["usage"]["completion_tokens"] for r in result] == [2, 3, 1]
+    assert [call["input_ids"].shape[0] for call in model.calls] == [2, 1]
+    assert metrics.PROMPT_TRUNCATIONS._value.get() == clipped + 1
+    assert metrics.GENERATE_CALLS_PER_RELEASE._sum.get() == calls + 2
+    assert metrics.TENSOR_BATCH_SIZE._sum.get() == rows + 3
