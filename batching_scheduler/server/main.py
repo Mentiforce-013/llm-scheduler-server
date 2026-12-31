@@ -310,17 +310,39 @@ async def stream_sse(request):
         yield f"data: {json.dumps(chunk)}\n\n"
 
 
-@app.post("/v1/completions")
-async def create_completion(fastapi_request: FastAPIRequest):
-    if config.runtime == "vllm":
-        return await forward(fastapi_request, "completions")
-
+async def _prompt_payload(fastapi_request: FastAPIRequest):
     try:
         request_data = await fastapi_request.json()
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(400, "Invalid JSON request body") from exc
     if not isinstance(request_data, dict) or not isinstance(request_data.get("prompt"), str):
         raise HTTPException(400, "Provide a single text prompt")
+    if type(request_data.get("add_special_tokens", True)) is not bool:
+        raise HTTPException(400, "add_special_tokens must be boolean")
+    return request_data
+
+
+@app.post("/v1/tokenize")
+async def tokenize(fastapi_request: FastAPIRequest):
+    """Compare input IDs before a run, without enqueuing model work."""
+    if config.runtime == "vllm":
+        return await forward(fastapi_request, "tokenize")
+    data = await _prompt_payload(fastapi_request)
+    tokens = server.model_manager.get_tokenizer().encode(
+        data["prompt"], add_special_tokens=data.get("add_special_tokens", True),
+    )
+    return {"tokens": tokens, "count": len(tokens), "max_model_len": 512}
+
+
+@app.post("/v1/completions")
+async def create_completion(fastapi_request: FastAPIRequest):
+    if config.runtime == "vllm":
+        return await forward(fastapi_request, "completions")
+
+    request_data = await _prompt_payload(fastapi_request)
+    temperature = request_data.get("temperature", 0)
+    if type(temperature) not in (int, float) or temperature != 0:
+        raise HTTPException(400, "Custom decoding is greedy. Use temperature=0")
     limit = request_data.get("max_tokens", 50)
     if type(limit) is not int or limit <= 0:
         raise HTTPException(400, "max_tokens must be a positive integer")

@@ -45,6 +45,19 @@ class TestServerIntegration(unittest.TestCase):
         self.assertEqual(response.json()["scheduler"], "naive")
         self.assertEqual(response.json()["runtime"], "custom")
 
+    def test_greedy_and_special_token_controls(self):
+        for invalid in ({"temperature": 0.8}, {"temperature": False}, {"add_special_tokens": "false"}):
+            reply = self.client.post("/v1/completions", json={"prompt": "x", **invalid})
+            self.assertEqual(reply.status_code, 400)
+
+    def test_tokenize_preflight_uses_the_serving_tokenizer(self):
+        tokenizer = main.server.model_manager.get_tokenizer()
+        tokenizer.encode.return_value = [1, 8, 3]
+        body = {"prompt": "rendered", "add_special_tokens": False}
+        result = self.client.post("/v1/tokenize", json=body)
+        self.assertEqual(result.json()["tokens"], [1, 8, 3])
+        tokenizer.encode.assert_called_once_with("rendered", add_special_tokens=False)
+
     def test_models_endpoint(self):
         """Test the /v1/models endpoint."""
         response = self.client.get("/v1/models")
@@ -210,6 +223,23 @@ class TestStreamingLifecycle(unittest.IsolatedAsyncioTestCase):
         self.initial = metrics.REQUESTS_IN_FLIGHT._value.get()
         self.success = metrics.REQUESTS_TOTAL.labels(status="success")._value
         self.error = metrics.REQUESTS_TOTAL.labels(status="error")._value
+
+    async def test_proxy_relays_tokenization_and_greedy_controls(self):
+        seen = []
+
+        def respond(request):
+            seen.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(200, json={"tokens": [5]})
+
+        body = {"prompt": "rendered", "add_special_tokens": False}
+        async with httpx.AsyncClient(base_url="http://child", transport=httpx.MockTransport(respond)) as child:
+            with patch.object(main.config, "runtime", "vllm"), patch.object(
+                app.state, "vllm_http", child, create=True
+            ):
+                async with httpx.AsyncClient(base_url="http://gateway", transport=httpx.ASGITransport(app=app)) as client:
+                    self.assertEqual((await client.post("/v1/tokenize", json=body)).json()["tokens"], [5])
+                    await client.post("/v1/completions", json={**body, "temperature": 0})
+        self.assertEqual(seen, [("/tokenize", body), ("/v1/completions", {**body, "temperature": 0})])
 
     async def test_proxy_delivers_first_chunk_before_usage_and_closes(self):
         upstream = SplitStream()

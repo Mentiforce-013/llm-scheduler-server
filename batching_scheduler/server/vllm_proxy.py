@@ -38,7 +38,7 @@ async def forward(request: Request, path: str):
         if k.lower() not in {"host", "connection", "transfer-encoding", "content-length"}
     }
     req = client.build_request(
-        request.method, f"/v1/{path}", params=request.query_params.multi_items(),
+        request.method, "/tokenize" if path == "tokenize" else f"/v1/{path}", params=request.query_params.multi_items(),
         headers=headers, content=await request.body(),
     )
     try:

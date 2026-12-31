@@ -35,7 +35,7 @@ class BatchProcessor:
     def process_batch(self, batch: List[Request]) -> List[Dict[str, Any]]:
         """
         Generate one static batch for each consecutive group with equal
-        output limits. JSON and SSE share the same per-row token accounting.
+        output limits and special-token settings. JSON and SSE share the same per-row token accounting.
 
         Args:
             batch: A list of request objects. Each request is expected
@@ -67,14 +67,17 @@ class BatchProcessor:
                 fail(request, error)
 
         calls = 0
-        for limit, members in groupby(active, key=lambda item: item[2]):
+        def group_key(item):
+            return item[2], item[1].request_data.get("add_special_tokens", True)
+
+        for (limit, special), members in groupby(active, key=group_key):
             group = list(members)
             requests = [item[1] for item in group]
             try:
                 prompts = [request.request_data.get("prompt", "") for request in requests]
                 # Probe one token beyond the limit. Re-tokenize only a clipped
                 # group to keep the tokenizer's padding and truncation rules.
-                options = dict(return_tensors="pt", padding=True, truncation=True)
+                options = dict(add_special_tokens=special, return_tensors="pt", padding=True, truncation=True)
                 encoded = self.tokenizer(prompts, max_length=513, **options)
                 if encoded["input_ids"].shape[1] > 512:
                     clipped = (encoded["attention_mask"].sum(dim=1) > 512).sum().item()

@@ -99,6 +99,37 @@ def test_streaming_reaches_model_as_one_tensor_batch_and_routes_rows():
         assert req.first_token_time is not None
 
 
+def test_immediate_eos_counts_one_id_and_does_not_swallow_neighbor():
+    class EarlyStop(ScriptedModel):
+        def generate(self, **kwargs):
+            assert kwargs["do_sample"] is False
+            stream = kwargs["streamer"]
+            stream.put(kwargs["input_ids"])
+            for step in ([2, 4], [0, 5], [0, 2]):
+                stream.put(torch.tensor(step))
+            stream.end()
+
+    processor, _ = make_processor(EarlyStop())
+    rows = [request(), request("two words")]
+    result = processor.process_batch(rows)
+    assert [r["choices"][0]["text"] for r in result] == ["", "B C "]
+    assert [r["usage"]["completion_tokens"] for r in result] == [1, 3]
+    terminal, done = events(rows[0])
+    assert (terminal.kind, terminal.finish_reason, done.kind) == ("final", "stop", "done")
+    assert terminal.usage["completion_tokens"] == 1
+
+
+def test_mixed_special_token_policies_do_not_share_tokenization():
+    processor, model = make_processor()
+    processor.tokenizer = Mock(wraps=processor.tokenizer)
+    processor.tokenizer.pad_token_id = 0
+    rows = [request(), request(), request()]
+    rows[1].request_data["add_special_tokens"] = False
+    processor.process_batch(rows)
+    assert [call.kwargs["add_special_tokens"] for call in processor.tokenizer.call_args_list] == [True, False, True]
+    assert len(model.calls) == 3
+
+
 def test_mixed_limits_split_contiguously_without_reordering():
     processor, model = make_processor()
     batch = [request(limit=1), request(limit=2), request(limit=1)]
